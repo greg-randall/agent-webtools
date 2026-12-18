@@ -46,22 +46,19 @@ HOVER_PRESETS = {
 }
 SLICE_PX = 1500  # tall images get shrunk when an agent views them, which makes text unreadable
 SLICE_OVERLAP_PX = 60  # so a line of text cut by one slice is whole in the next
-MAX_SCROLL_STEPS = 500  # safety stop for endless-scroll pages; reported when reached
+MAX_PAGE_PX = 50000  # endless-scroll pages are cut off here, and the summary says so; much taller shots can fail
 MAX_SCROLL_PASSES = 4  # lazy-loaders sometimes miss a single fast pass
 NETWORK_IDLE_SECONDS = 5
 ABORTED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED")  # cancelled by the page itself, e.g. analytics beacons
 Image.MAX_IMAGE_PIXELS = None  # these are our own screenshots, not untrusted files
 
-SCROLL_JS = """async (maxSteps) => {
+SCROLL_JS = """async (maxPx) => {
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const go = y => window.scrollTo({top: y, left: 0, behavior: 'instant'});
   const root = document.documentElement;
   const step = Math.max(200, Math.floor(window.innerHeight * 0.8));
-  let y = 0, steps = 0;
-  while (y < root.scrollHeight && steps < maxSteps) { go(y); await pause(100); y += step; steps += 1; }
-  const capped = y < root.scrollHeight;
+  for (let y = 0; y < Math.min(root.scrollHeight, maxPx); y += step) { go(y); await pause(100); }
   go(0);
-  return {steps, capped};
 }"""
 
 WAITING_IMAGES_JS = """() => ({
@@ -271,19 +268,22 @@ class Recorder:
 
 
 def scroll_through(page, notes):
-    """Scroll down and back until lazy-loaded images have stopped arriving."""
+    """Scroll down and back until lazy-loaded images have stopped arriving. Returns True if the page is too tall to
+    capture whole."""
     previous = None
     for _ in range(MAX_SCROLL_PASSES):
-        scrolled = page.evaluate(SCROLL_JS, MAX_SCROLL_STEPS)
+        page.evaluate(SCROLL_JS, MAX_PAGE_PX)
         page.wait_for_timeout(300)
         state = page.evaluate(WAITING_IMAGES_JS)
         if state["pending"] == 0 or state == previous:
             break
         previous = state
-    if scrolled["capped"]:
-        notes.append(f"stopped scrolling after {MAX_SCROLL_STEPS} steps; the page may be longer than captured")
     with contextlib.suppress(PlaywrightTimeoutError):  # some pages keep a connection open for good
         page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_SECONDS * 1000)
+    too_tall = page.evaluate("document.documentElement.scrollHeight") > MAX_PAGE_PX
+    if too_tall:
+        notes.append(f"very tall or endless page: only the first {MAX_PAGE_PX}px were scrolled and captured")
+    return too_tall
 
 
 def save_slices(full_path, first_screen_path, folder, name):
@@ -378,14 +378,15 @@ def capture(page, url, size, args, folder, run):
     if args.only != "checks":
         shots["first_screen"] = f"{name}_first-screen.png"
         shoot(folder / shots["first_screen"])
-    scroll_through(page, run["notes"])
+    too_tall = scroll_through(page, run["notes"])
     page.wait_for_timeout(args.settle * 1000)
     run.update(page.evaluate(PAGE_JS))
     if args.full:
         (folder / f"{name}_page.html").write_text(page.content(), encoding="utf-8")
     if args.only != "checks":
         shots["full"] = f"{name}_full.png"
-        shoot(folder / shots["full"], full_page=True)
+        clip = {"clip": {"x": 0, "y": 0, "width": run["page_width"], "height": MAX_PAGE_PX}} if too_tall else {}
+        shoot(folder / shots["full"], full_page=True, **clip)
         shots["parts"] = []
         if not args.no_slices:
             shots["parts"] = save_slices(folder / shots["full"], folder / shots["first_screen"], folder, name)
@@ -474,7 +475,7 @@ def print_summary(url, runs, args, folder):
         if run["final_url"].rstrip("/") != url.rstrip("/"):
             print(f"    ended up at {run['final_url']}")
         for dialog in run["dialogs"]:
-            print(f"    dismissed a {dialog['type']} dialog: {dialog['message']}")
+            print(f"    dismissed {dialog['type']} dialog: {dialog['message']}")
     for note, sizes in merge_by_size(runs, lambda r: r["notes"]).items():
         print(f"  note: {note} [{sizes}]")
 

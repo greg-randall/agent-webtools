@@ -57,6 +57,16 @@ PAGES = {
         a:hover{background:rgb(255,0,0)}</style><body><nav><a href=#>One</a><a href=#>Two</a></nav>""",
     "/banner": VIEWPORT + """<style>body{margin:0}#b{position:fixed;inset:0;background:rgb(255,0,0)}</style><body>
         <div id=b><button onclick="b.remove()">I understand</button></div>""",
+    "/bad-media": VIEWPORT + """<style>@font-face{font-family:BadFont;src:url(/bad-font.woff2)}
+        p{font-family:BadFont}</style><body><p>text</p><video src=/bad-video.mp4></video>""",
+    "/healthy": VIEWPORT + """<body><img src=/no-size.svg><script>const c = new AbortController();
+        fetch('/hang', {signal: c.signal}).catch(() => {}); setTimeout(() => c.abort(), 100);</script>""",
+    "/animated": VIEWPORT + """<style>@keyframes k{from{background:rgb(255,0,0)}to{background:rgb(0,0,255)}}
+        body{margin:0}div{height:200px;animation:k 600s linear forwards}</style><body><div></div>""",
+    "/dialog": VIEWPORT + "<body><script>alert('hello there')</script><h1>After</h1>",
+    "/endless": VIEWPORT + """<style>body{margin:0}div{height:3000px}</style><body><div></div><script>
+        addEventListener('scroll', () => { if (scrollY + innerHeight * 2 > document.body.scrollHeight)
+        document.body.append(document.createElement('div')); });</script>""",
     "/wide": VIEWPORT + '<body><div id="too-wide" style="width:3000px;height:20px">x</div>',
     "/wide-clipped": VIEWPORT + '<style>body{overflow-x:hidden}</style><body><div style="width:3000px">x</div>',
     "/never-loads": VIEWPORT + "<body><h1>Visible</h1><img src=/hang>",
@@ -73,6 +83,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if path in PAGES:
             self.reply(200, "text/html; charset=utf-8", PAGES[path].encode())
+        elif path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/device")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/no-size.svg":
+            self.reply(200, "image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="9"/></svg>')
+        elif path == "/bad-video.mp4":
+            self.reply(200, "video/mp4", b"this is not a video")
+        elif path == "/bad-font.woff2":
+            self.reply(200, "font/woff2", b"this is not a font")
         elif path == "/ok.png":
             self.reply(200, "image/png", png())
         elif path == "/bad-bytes.png":
@@ -305,6 +326,47 @@ def test_bad_arguments(tmp_path):
     assert inspect(tmp_path / "out").code == 2
     r = inspect(tmp_path / "out", "http://127.0.0.1/", "--size", "big")
     assert r.code == 2 and "1366x768" in r.stderr
+
+
+def test_videos_and_fonts_that_cannot_be_used_are_reported(site, tmp_path):
+    r = inspect(tmp_path / "out", f"{site}/bad-media", "--desktop", "--only", "checks")
+    assert re.search(r"broken video: \S+/bad-video\.mp4", r.stdout)
+    assert "font did not load: BadFont" in r.stdout
+
+
+@pytest.mark.parametrize("browser", ["chromium", "camoufox"])
+def test_svg_without_a_size_and_cancelled_request_are_not_problems(site, tmp_path, browser):
+    r = inspect(tmp_path / "out", f"{site}/healthy", "--desktop", "--only", "checks", "--browser", browser)
+    assert r.run("desktop")["media"]["images"][0]["loaded"]
+    assert "1 cancelled by the page" in r.stdout
+    assert "no problems found" in r.stdout
+
+
+def test_freeze_animations(site, tmp_path):
+    def pixel(out, *args):
+        r = inspect(out, f"{site}/animated", "--desktop", "--only", "screenshots", *args)
+        return Image.open(r.folders[0] / "desktop_full.png").convert("RGB").getpixel((50, 50))
+    assert pixel(tmp_path / "frozen", "--freeze-animations") == (0, 0, 255)
+    assert pixel(tmp_path / "moving") != (0, 0, 255)
+
+
+def test_redirect_is_reported(site, tmp_path):
+    r = inspect(tmp_path / "out", f"{site}/redirect", "--desktop", "--only", "checks")
+    assert f"ended up at {site}/device" in r.stdout
+
+
+def test_dialog_is_dismissed_and_reported(site, tmp_path):
+    r = inspect(tmp_path / "out", f"{site}/dialog", "--desktop")
+    assert "dismissed alert dialog: hello there" in r.stdout
+    assert "After" in r.run("desktop")["text"]
+
+
+def test_endless_page_is_cut_off_and_says_so(site, tmp_path):
+    r = inspect(tmp_path / "out", f"{site}/endless", "--no-slices")
+    assert r.code == 0, r.stdout
+    assert "only the first 50000px" in r.stdout and "[desktop, mobile]" in r.stdout
+    for name, scale in (("desktop", 1), ("mobile", 2)):
+        assert Image.open(r.folders[0] / f"{name}_full.png").height == 50000 * scale
 
 
 def test_camoufox(site, tmp_path):
