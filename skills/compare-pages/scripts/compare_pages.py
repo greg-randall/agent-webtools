@@ -164,12 +164,10 @@ def get_pairs(args, root):
 class Page:
     """One side of a comparison at one screen size."""
 
-    def __init__(self, folder, report, run, shared_host):
+    def __init__(self, folder, report, run, hosts):
         self.folder, self.run = folder, run
         parsed = urlparse(run.get("final_url") or report["url"])
-        # Subdomains too: links to shop.localhost:8000 on dev and shop.example.com on live are the same link.
-        self.host = re.compile(rf"https?://([\w.-]+\.)?{re.escape(parsed.netloc)}(?![\w.-])") if parsed.netloc else None
-        self.shared_host = shared_host
+        self.hosts = [host for host in hosts if host]
         # Links and images are compared without the site address, so dev and live versions of a page match.
         self.origins = [f"{parsed.scheme}://{parsed.netloc}"]
         if parsed.scheme == "file":
@@ -188,7 +186,12 @@ class Page:
     def local(self, text):
         for origin in self.origins:
             text = text.replace(origin, "")
-        return self.host.sub(lambda m: f"//{m[1] or ''}{self.shared_host}", text) if self.host else text
+        # Subdomains too: links to shop.localhost:8000 on dev and shop.example.com on live are the same link. Both
+        # sides get the same treatment, because a dev page can also link to the live site.
+        for host in self.hosts:
+            text = re.sub(rf"https?://([\w.-]+\.)?{re.escape(host)}(?![\w.-])",
+                          lambda m: f"//{m[1] or ''}{self.hosts[-1]}", text)
+        return text
 
     def box(self, i):
         """Element box in screenshot pixels: left, top, right, bottom, kept inside the picture."""
@@ -583,8 +586,9 @@ def compare_run(capture_a, capture_b, run_a, run_b, out):
             return result
     if run_a.get("status") != run_b.get("status"):
         result["notes"].append(f"A answered HTTP {run_a.get('status')}, B answered HTTP {run_b.get('status')}")
-    shared_host = urlparse(run_b.get("final_url") or capture_b[1]["url"]).netloc
-    a, b = Page(*capture_a, run_a, shared_host), Page(*capture_b, run_b, shared_host)
+    hosts = [urlparse(run.get("final_url") or capture[1]["url"]).netloc
+             for capture, run in ((capture_a, run_a), (capture_b, run_b))]
+    a, b = Page(*capture_a, run_a, hosts), Page(*capture_b, run_b, hosts)
     pairs = match_elements(a.elements, b.elements)
     found = compare_elements(a, b, pairs)
 

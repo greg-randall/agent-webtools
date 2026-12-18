@@ -197,11 +197,11 @@ def test_links_to_sister_sites_match():
     sys.path.insert(0, str(TOOL.parent))
     import compare_pages
     side = compare_pages.Page.__new__(compare_pages.Page)
-    side.origins, side.shared_host = ["http://site.localhost:80"], "example.com"
-    side.host = compare_pages.re.compile(r"https?://([\w.-]+\.)?site\.localhost:80(?![\w.-])")
+    side.origins, side.hosts = ["http://site.localhost:80"], ["site.localhost:80", "example.com"]
     assert side.local("http://shop.site.localhost:80/cart") == "//shop.example.com/cart"
     assert side.local("http://site.localhost:80/about") == "/about"
-    assert side.local("https://other.org/") == "https://other.org/"
+    assert side.local("https://www.example.com/jobs") == "//www.example.com/jobs"
+    assert side.local("https://other.org/ https://notexample.com/") == "https://other.org/ https://notexample.com/"
 
 
 def test_many_pages_ranked(tmp_path):
