@@ -22,8 +22,9 @@ Output goes to a new folder under `captures/` in the current directory (change i
 | Only find errors | `--only checks` |
 | Only images | `--only screenshots` |
 | One screen size | `--desktop`, `--mobile` or `--size 768x1024` |
-| Before and after a change | `--tag before`, then `--tag after`, adding `--freeze-animations` to both |
+| Before and after a change | `--tag before --freeze-animations`, then use the `compare-pages` skill |
 | A cookie banner or popup covers the page | `--click "text=Accept"` |
+| Blank out a part that keeps changing | `--hide ".countdown"` |
 | Menu or button hover states | `--hover "nav a"` (desktop; `--hover wp-nav` for WordPress block menus) |
 | Slow page, or why something did not load | `--full`, then read `<size>_network.txt` and `<size>_console.txt` |
 | Many pages | `--urls-file pages.txt` |
@@ -38,5 +39,7 @@ Output goes to a new folder under `captures/` in the current directory (change i
 3. View `<size>_full.png` only when there are no part files: tall images are shrunk when viewed and text becomes
    unreadable.
 4. `report.json` has every detail but can be very large. Pull out the fields you need rather than reading all of it.
+5. `<size>_elements.json` lists every visible element with its text, position and final styles. Search it to answer
+   questions such as which font size a heading ended up with.
 
 "No problems found" covers loading and script errors only. Whether the page looks right has to be judged from the images.
