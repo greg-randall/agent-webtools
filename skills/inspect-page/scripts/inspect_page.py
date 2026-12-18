@@ -7,6 +7,7 @@ By default every page is loaded twice, as a desktop window and as an emulated ph
     <size>_full.png           the whole page (it is scrolled through first, so lazy-loaded images appear)
     <size>_part_<N>.png       the same image cut into readable pieces, when the page is tall
     <size>_hover_<N>.png      with --hover: the screen while each matching element is hovered
+    <size>_elements.json      text, position and final styles of every visible element, for comparing captures
 and always report.json, which holds everything that was found. --full adds network, console, HTML and text files.
 
 Problems listed: page errors, console errors, HTTP errors, failed requests, broken images, videos and fonts, sideways
@@ -108,6 +109,66 @@ PAGE_JS = """async () => {
 }"""
 
 
+HIDE_JS = """(selectors) => {
+  const missing = selectors.filter(s => !document.querySelector(s));
+  const all = selectors.join(', ');
+  const hide = () => document.querySelectorAll(all).forEach(e => [e, ...e.querySelectorAll('*')].forEach(
+    n => n.style && n.style.setProperty('visibility', 'hidden', 'important')));
+  hide();
+  // Countdowns and sliders replace their contents, so keep hiding what they add.
+  new MutationObserver(hide).observe(document.documentElement, {childList: true, subtree: true});
+  return missing;
+}"""
+
+# Stops animations where Playwright's screenshots do: finished if they end, back at the start if they loop.
+FREEZE_JS = """() => document.getAnimations().forEach(a => {
+  const end = a.effect ? a.effect.getComputedTiming().endTime : Infinity;
+  if (end === Infinity) a.cancel(); else a.finish();
+})"""
+
+ELEMENTS_JS = """(props) => {
+  const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'BR', 'WBR', 'SOURCE', 'TRACK', 'LINK', 'META']);
+  const round = n => Math.round(n * 10) / 10;
+  const elements = [], styles = [], styleIndex = new Map();
+  const visit = (el, parent) => {
+    if (skip.has(el.tagName)) return;
+    const css = getComputedStyle(el);
+    if (css.display === 'none') return;
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && css.visibility === 'visible') {
+      const style = {};
+      for (const p of props) style[p] = css.getPropertyValue(p);
+      for (const side of ['top', 'right', 'bottom', 'left'])  // an absent border still has a color; leave it out
+        if (css.getPropertyValue(`border-${side}-width`) === '0px') style[`border-${side}`] = 'none';
+      const key = JSON.stringify(style);
+      if (!styleIndex.has(key)) { styleIndex.set(key, styles.length); styles.push(style); }
+      const own = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ');
+      elements.push({
+        tag: el.tagName.toLowerCase(), id: el.id || '', classes: el.getAttribute('class') || '',
+        text: (own.trim() || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim(),
+        src: el.currentSrc || (typeof el.src === 'string' ? el.src : '') || '',
+        href: typeof el.href === 'string' ? el.href : '', alt: el.getAttribute('alt'),
+        box: [round(r.left + scrollX), round(r.top + scrollY), round(r.width), round(r.height)],
+        parent, style: styleIndex.get(key)});
+      parent = elements.length - 1;
+    }
+    if (el.tagName.toLowerCase() !== 'svg') for (const child of el.children) visit(child, parent);
+  };
+  if (document.body) visit(document.body, null);
+  return {elements, styles};
+}"""
+INHERITED_STYLES = [
+    "color", "font-family", "font-size", "font-style", "font-weight", "letter-spacing", "line-height",
+    "list-style-type", "text-align", "text-shadow", "text-transform",
+]
+OWN_STYLES = [
+    "background-color", "background-image", "background-position", "background-size", "border-top", "border-right",
+    "border-bottom", "border-left", "border-radius", "box-shadow", "display", "flex-direction", "align-items",
+    "justify-content", "gap", "float", "margin", "padding", "object-fit", "opacity", "overflow", "position",
+    "text-decoration-line", "transform", "z-index",
+]
+
+
 def parse_size(text):
     match = re.fullmatch(r"([1-9]\d*)[xX]([1-9]\d*)", text)
     if not match:
@@ -127,6 +188,9 @@ def parse_args():
     what.add_argument("--full", action="store_true", help="also save network, console, HTML and text files")
     what.add_argument("--click", action="append", default=[], metavar="SELECTOR",
                       help="click this after loading, e.g. 'text=Accept cookies' to clear a banner; repeatable")
+    what.add_argument("--hide", action="append", default=[], metavar="SELECTOR",
+                      help="blank out everything matching this CSS selector, keeping its space, e.g. a countdown that "
+                           "would differ in every capture; repeatable")
     what.add_argument("--hover", metavar="SELECTOR",
                       help="also screenshot each matching element while hovered (not on phones). "
                            f"Presets: {', '.join(HOVER_PRESETS)}")
@@ -375,12 +439,19 @@ def capture(page, url, size, args, folder, run):
         else:
             run["notes"].append(f"nothing to click for {selector!r}")
 
+    if args.hide:
+        run["notes"] += [f"nothing matches --hide {s!r}" for s in page.evaluate(HIDE_JS, args.hide)]
+
     if args.only != "checks":
         shots["first_screen"] = f"{name}_first-screen.png"
         shoot(folder / shots["first_screen"])
     too_tall = scroll_through(page, run["notes"])
     page.wait_for_timeout(args.settle * 1000)
     run.update(page.evaluate(PAGE_JS))
+    if args.freeze_animations:
+        page.evaluate(FREEZE_JS)
+    elements = page.evaluate(ELEMENTS_JS, INHERITED_STYLES + OWN_STYLES)
+    (folder / f"{name}_elements.json").write_text(json.dumps(elements, ensure_ascii=False), encoding="utf-8")
     if args.full:
         (folder / f"{name}_page.html").write_text(page.content(), encoding="utf-8")
     if args.only != "checks":
@@ -530,7 +601,9 @@ def main():
                 failed = failed or bool(run["error"])
             report = {"url": url, "tag": args.tag,
                       "captured_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                      "browser": f"{args.browser} {browser.version}", "runs": runs}
+                      "browser": f"{args.browser} {browser.version}",
+                      "settings": {"browser": args.browser, "click": args.click, "hide": args.hide,
+                                   "freeze_animations": args.freeze_animations}, "runs": runs}
             (folder / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
             problems = print_summary(url, runs, args, folder) or problems
             sys.stdout.flush()

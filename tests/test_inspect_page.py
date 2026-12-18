@@ -67,6 +67,9 @@ PAGES = {
     "/endless": VIEWPORT + """<style>body{margin:0}div{height:3000px}</style><body><div></div><script>
         addEventListener('scroll', () => { if (scrollY + innerHeight * 2 > document.body.scrollHeight)
         document.body.append(document.createElement('div')); });</script>""",
+    "/elements": VIEWPORT + """<style>body{margin:0}#top{height:100px}a{color:rgb(1,2,3);border-radius:4px}
+        .gone{display:none}</style><body><div id=top></div><p class="note big">Read <a href=/ok>this  page</a></p>
+        <p class=gone>Hidden</p><img src=/ok.png alt=Blue><div id=clock>12:34</div>""",
     "/wide": VIEWPORT + '<body><div id="too-wide" style="width:3000px;height:20px">x</div>',
     "/wide-clipped": VIEWPORT + '<style>body{overflow-x:hidden}</style><body><div style="width:3000px">x</div>',
     "/never-loads": VIEWPORT + "<body><h1>Visible</h1><img src=/hang>",
@@ -152,7 +155,7 @@ def test_default_run_is_desktop_and_mobile_screenshots_and_report(site, tmp_path
     r = inspect(tmp_path / "out", site)
     assert r.code == 0, r.stderr
     assert r.files() == {"desktop_first-screen.png", "desktop_full.png", "mobile_first-screen.png", "mobile_full.png",
-                         "report.json"}
+                         "desktop_elements.json", "mobile_elements.json", "report.json"}
     assert "no problems found" in r.stdout
     assert [(run["width"], run["height"]) for run in r.reports[0]["runs"]] == [(1366, 768), (390, 844)]
     assert str(r.folders[0]) in r.stdout
@@ -182,7 +185,7 @@ def test_mobile_is_an_emulated_phone(site, tmp_path):
 
 def test_custom_size_replaces_the_defaults(site, tmp_path):
     r = inspect(tmp_path / "out", site, "--size", "800x600", "--only", "screenshots")
-    assert r.files() == {"800x600_first-screen.png", "800x600_full.png", "report.json"}
+    assert r.files() == {"800x600_first-screen.png", "800x600_full.png", "800x600_elements.json", "report.json"}
     assert Image.open(r.folders[0] / "800x600_first-screen.png").size == (800, 600)
 
 
@@ -213,7 +216,7 @@ def test_fail_on_problems_sets_exit_code(site, tmp_path):
 
 def test_only_checks_saves_no_images(site, tmp_path):
     r = inspect(tmp_path / "out", f"{site}/broken", "--desktop", "--only", "checks")
-    assert r.files() == {"report.json"}
+    assert r.files() == {"desktop_elements.json", "report.json"}
     assert "my-console-error" in r.stdout
 
 
@@ -251,7 +254,7 @@ def test_tall_page_is_complete_and_sliced(site, tmp_path):
 
 def test_no_slices(site, tmp_path):
     r = inspect(tmp_path / "out", f"{site}/tall", "--desktop", "--no-slices")
-    assert r.files() == {"desktop_first-screen.png", "desktop_full.png", "report.json"}
+    assert r.files() == {"desktop_first-screen.png", "desktop_full.png", "desktop_elements.json", "report.json"}
 
 
 def test_lazy_images_are_loaded_even_with_smooth_scrolling(site, tmp_path):
@@ -367,6 +370,25 @@ def test_endless_page_is_cut_off_and_says_so(site, tmp_path):
     assert "only the first 50000px" in r.stdout and "[desktop, mobile]" in r.stdout
     for name, scale in (("desktop", 1), ("mobile", 2)):
         assert Image.open(r.folders[0] / f"{name}_full.png").height == 50000 * scale
+
+
+@pytest.mark.parametrize("browser", ["chromium", "camoufox"])
+def test_elements_file_and_hide(site, tmp_path, browser):
+    r = inspect(tmp_path / "out", f"{site}/elements", "--browser", browser, "--hide", "#clock", "--hide", ".nope")
+    assert "nothing matches --hide '.nope' [desktop, mobile]" in r.stdout
+    assert r.reports[0]["settings"]["hide"] == ["#clock", ".nope"]
+    for name in ("desktop", "mobile"):
+        data = json.loads((r.folders[0] / f"{name}_elements.json").read_text(encoding="utf-8"))
+        elements = data["elements"]
+        link = next(e for e in elements if e["tag"] == "a")
+        assert link["text"] == "this page" and link["href"] == f"{site}/ok"
+        assert data["styles"][link["style"]]["color"] == "rgb(1, 2, 3)"
+        assert data["styles"][link["style"]]["border-radius"] == "4px"
+        parent = elements[link["parent"]]
+        assert (parent["tag"], parent["classes"], parent["text"]) == ("p", "note big", "Read")
+        assert next(e for e in elements if e["id"] == "top")["box"][1::2] == [0, 100]
+        assert next(e for e in elements if e["tag"] == "img")["alt"] == "Blue"
+        assert not [e for e in elements if e["id"] == "clock" or e["text"] == "Hidden"]
 
 
 def test_camoufox(site, tmp_path):
