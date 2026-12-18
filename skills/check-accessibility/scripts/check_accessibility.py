@@ -221,21 +221,15 @@ TOGGLE_STATE_JS = """(i) => {
           content: target ? __a11y.visible(target) : null};
 }"""
 
-FIT_JS = """() => {
+FIT_JS = """(overhang) => {
   const root = document.documentElement, clips = el => ['hidden', 'clip'].includes(getComputedStyle(el).overflowX);
   const all = [...document.querySelectorAll('body *')].filter(__a11y.visible);
   const overflow = clips(root) || clips(document.body) ? 0 : root.scrollWidth - root.clientWidth;
-  const contained = el => { for (let p = el.parentElement; p && p !== document.body; p = p.parentElement)
-    if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
-  let widest = null, edge = root.clientWidth + 1;
-  if (overflow > 1) for (const el of all) {
-    const right = el.getBoundingClientRect().right + scrollX;
-    if (right > edge && !contained(el)) { widest = el; edge = right; }
-  }
+  const wide = overhang.filter(([el]) => __a11y.inside(el));
   const cut = all.filter(el => clips(el) && el.scrollWidth > el.clientWidth + 1 && __a11y.inside(el)
     && [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()));
-  return {overflow, widest: widest && __a11y.inside(widest) ? __a11y.describe(widest) : null,
-          outside: !!widest && !__a11y.inside(widest), cut: cut.map(__a11y.describe)};
+  return {overflow, wide: wide.map(([el, past]) => ({...__a11y.describe(el), past})),
+          outside: overhang.length > 0 && !wide.length, cut: cut.map(__a11y.describe)};
 }"""
 
 MOTION_JS = """() => ({
@@ -597,14 +591,15 @@ class PageCheck:
     def check_reflow(self):
         for size in (REFLOW, ZOOM):
             with self.load(size) as page:
-                fit = page.evaluate(FIT_JS)
+                fit = page.evaluate(f"() => ({FIT_JS})(({inspect_page.OVERHANG_JS})())")
             if fit["overflow"] > 1 and not fit["outside"]:
-                detail = f"page is {fit['overflow']}px too wide"
-                if size is REFLOW:
-                    self.add("problem", "reflow", "Page scrolls sideways on a 320px wide screen", size, fit["widest"],
-                             wcag="1.4.10", detail=detail)
-                else:
-                    self.add("look", "zoom", "Page scrolls sideways at 200% zoom", size, fit["widest"], detail=detail)
+                for place in fit["wide"] or [None]:
+                    detail = f"sticks out {place['past']}px" if place else f"page is {fit['overflow']}px too wide"
+                    if size is REFLOW:
+                        self.add("problem", "reflow", "Page scrolls sideways on a 320px wide screen", size, place,
+                                 wcag="1.4.10", detail=detail)
+                    else:
+                        self.add("look", "zoom", "Page scrolls sideways at 200% zoom", size, place, detail=detail)
             for place in fit["cut"]:
                 self.add("look", "text-cut-off", "Text is cut off", size, place, wcag="1.4.4, 1.4.10")
 

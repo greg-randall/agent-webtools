@@ -50,6 +50,7 @@ SLICE_OVERLAP_PX = 60  # so a line of text cut by one slice is whole in the next
 MAX_PAGE_PX = 50000  # endless-scroll pages are cut off here, and the summary says so; much taller shots can fail
 MAX_SCROLL_PASSES = 4  # lazy-loaders sometimes miss a single fast pass
 NETWORK_IDLE_SECONDS = 5
+CAUSES_SHOWN = 4  # on screen, after the widest; report.json lists everything that is too wide
 ABORTED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED")  # cancelled by the page itself, e.g. analytics beacons
 Image.MAX_IMAGE_PIXELS = None  # these are our own screenshots, not untrusted files
 
@@ -67,7 +68,37 @@ WAITING_IMAGES_JS = """() => ({
   pending: [...document.images].filter(i => !i.complete || (i.currentSrc || i.src).startsWith('data:')).length,
 })"""
 
-PAGE_JS = """async () => {
+# The elements that make a page scroll sideways, as [[element, pixels past the edge]], widest first.
+OVERHANG_JS = """() => {
+  const root = document.documentElement, style = el => getComputedStyle(el);
+  const clips = el => ['hidden', 'clip'].includes(style(el).overflowX);
+  if (root.scrollWidth - root.clientWidth <= 1 || clips(root) || (document.body && clips(document.body))) return [];
+  // Content inside a scrolling box does not widen the page. Nor does anything fixed to the screen: on a phone it
+  // stretches to fit a page that is already too wide, so it would look like the cause.
+  const harmless = el => { for (let p = el; p && p !== document.body; p = p.parentElement)
+    if (style(p).position === 'fixed' || (p !== el && style(p).overflowX !== 'visible')) return true; return false; };
+  const edge = el => {
+    let right = el.getBoundingClientRect().right;
+    if (style(el).overflowX === 'visible') for (const node of el.childNodes) {  // words can stick out of their box
+      if (node.nodeType !== 3 || !node.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      right = Math.max(right, range.getBoundingClientRect().right);
+    }
+    return Math.round(right + window.scrollX - root.clientWidth);
+  };
+  const found = new Map();
+  for (const el of document.querySelectorAll('body *')) {
+    // Only the outermost: the cells of a wide table add nothing once the table is listed.
+    let parent = el.parentElement;
+    while (parent && !found.has(parent)) parent = parent.parentElement;
+    const past = edge(el);
+    if (past > 1 && !(parent && found.get(parent) >= past) && !harmless(el)) found.set(el, past);
+  }
+  return [...found].sort((a, b) => b[1] - a[1]);
+}"""
+
+PAGE_JS = """async (overhang) => {
   const root = document.documentElement;
   const shown = el => el.getClientRects().length > 0;
   const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '')
@@ -85,19 +116,10 @@ PAGE_JS = """async () => {
     error: v.error ? v.error.message || 'code ' + v.error.code : v.networkState === 3 ? 'no usable source' : null}));
   const fonts = [...document.fonts].map(f => ({family: f.family, weight: f.weight, style: f.style, status: f.status}));
 
-  const clips = el => ['hidden', 'clip'].includes(getComputedStyle(el).overflowX);
   const overflow = root.scrollWidth - root.clientWidth;
-  let sideways = null;
-  if (overflow > 1 && !clips(root) && !(document.body && clips(document.body))) {
-    const contained = el => { for (let p = el.parentElement; p && p !== document.body; p = p.parentElement)
-      if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
-    let widest = null, right = root.clientWidth + 1;
-    for (const el of document.querySelectorAll('body *')) {
-      const edge = el.getBoundingClientRect().right + window.scrollX;
-      if (edge > right && !contained(el)) { widest = el; right = edge; }
-    }
-    sideways = {overflow_px: overflow, element: widest ? name(widest) : null};
-  }
+  const hidden = el => ['hidden', 'clip'].includes(getComputedStyle(el).overflowX);
+  const sideways = overflow <= 1 || hidden(root) || (document.body && hidden(document.body)) ? null
+    : {overflow_px: overflow, elements: overhang.map(([el, past]) => ({element: name(el), past_edge_px: past}))};
   const nav = performance.getEntriesByType('navigation')[0];
   const paint = performance.getEntriesByName('first-contentful-paint')[0];
   return {
@@ -452,7 +474,7 @@ def capture(page, url, size, args, folder, run):
         shoot(folder / shots["first_screen"])
     too_tall = scroll_through(page, run["notes"])
     page.wait_for_timeout(args.settle * 1000)
-    run.update(page.evaluate(PAGE_JS))
+    run.update(page.evaluate(f"async () => ({PAGE_JS})(({OVERHANG_JS})())"))
     if args.freeze_animations:
         page.evaluate(FREEZE_JS)
     elements = page.evaluate(ELEMENTS_JS, INHERITED_STYLES + OWN_STYLES)
@@ -522,7 +544,14 @@ def problem_lines(run):
     for p in problems["broken_fonts"]:
         yield f"font did not load: {p['family']} {p['weight']} {p['style']}"
     for p in problems["sideways_scroll"]:
-        yield f"page scrolls sideways by {p['overflow_px']}px; widest element: {p['element'] or 'unknown'}"
+        # Older captures have just one "element". They still need to work as the "before" of a comparison.
+        names = [e["element"] for e in p.get("elements", [p])]
+        names = list(filter(None, names)) or ["unknown"]
+        rest = names[1:1 + CAUSES_SHOWN]
+        more = len(names) - 1 - len(rest)
+        yield (f"page scrolls sideways by {p['overflow_px']}px; widest element: {names[0]}"
+               + (f"; also too wide: {', '.join(rest)}" if rest else "")
+               + (f" and {more} more, see report.json" if more else ""))
 
 
 def merge_by_size(runs, lines_for):

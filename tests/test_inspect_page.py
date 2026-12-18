@@ -71,6 +71,11 @@ PAGES = {
         .gone{display:none}</style><body><div id=top></div><p class="note big">Read <a href=/ok>this  page</a></p>
         <p class=gone>Hidden</p><img src=/ok.png alt=Blue><div id=clock>12:34</div>""",
     "/wide": VIEWPORT + '<body><div id="too-wide" style="width:3000px;height:20px">x</div>',
+    "/wide-causes": VIEWPORT + """<style>body{margin:0}</style><body><div id=bar style="position:fixed;left:0;right:0;
+        bottom:0"><span>Cookies</span></div><img id=logo src=/ok.png style="margin-left:12px;width:385px">
+        <table id=prices style="width:600px"><tr><td>1</td></tr></table>
+        <p id=address>https://example.com/averylongaddresswithnowheretobreakitselfintotwolinesonaphone</p>
+        <div style="overflow-x:auto"><div id=scrolls style="width:900px">x</div></div>""",
     "/wide-clipped": VIEWPORT + '<style>body{overflow-x:hidden}</style><body><div style="width:3000px">x</div>',
     "/never-loads": VIEWPORT + "<body><h1>Visible</h1><img src=/hang>",
 }
@@ -293,6 +298,16 @@ def test_sideways_scrolling_is_a_problem_unless_clipped(site, tmp_path):
     for name in ("desktop", "mobile"):
         assert re.search(rf"scrolls sideways by \d+px; widest element: div#too-wide \[{name}\]", r.stdout)
     assert "no problems found" in inspect(tmp_path / "b", f"{site}/wide-clipped", "--only", "checks").stdout
+
+
+def test_sideways_scrolling_names_the_causes_not_what_stretches_with_them(site, tmp_path):
+    """On phones, anything fixed to the screen grows as wide as the page, such as a cookie bar."""
+    r = inspect(tmp_path / "out", f"{site}/wide-causes", "--mobile", "--only", "checks")
+    causes = r.run("mobile")["sideways_scroll"]["elements"]
+    assert {c["element"] for c in causes} == {"table#prices", "p#address", "img#logo"}, r.stdout
+    assert causes[-1] == {"element": "img#logo", "past_edge_px": 7}
+    line = next(line for line in r.stdout.splitlines() if "scrolls sideways" in line)
+    assert "also too wide" in line and "img#logo" in line and "bar" not in line
 
 
 def test_page_that_never_finishes_loading_is_still_captured(site, tmp_path):

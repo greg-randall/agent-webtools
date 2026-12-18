@@ -204,6 +204,21 @@ def test_links_to_sister_sites_match():
     assert side.local("https://other.org/ https://notexample.com/") == "https://other.org/ https://notexample.com/"
 
 
+def test_captures_from_before_sideways_scroll_listed_every_cause(tmp_path):
+    file = tmp_path / "page.html"
+    file.write_text(page(extra='<div id=wide style="width:3000px">x</div>'), encoding="utf-8")
+    subprocess.run([sys.executable, str(INSPECT), str(file), "--desktop", "--out", str(tmp_path / "before"),
+                    "--freeze-animations"], check=True, capture_output=True)
+    report = next((tmp_path / "before").glob("*/report.json"))
+    data = json.loads(report.read_text())
+    old = {"overflow_px": data["runs"][0]["sideways_scroll"]["overflow_px"], "element": "div#wide"}
+    data["runs"][0]["sideways_scroll"] = old
+    data["runs"][0]["problems"]["sideways_scroll"] = [old]
+    report.write_text(json.dumps(data))
+    r = run(tmp_path / "out", tmp_path / "before", file)
+    assert r.code == 0 and "desktop: no differences found" in r.stdout, r.stdout + r.stderr
+
+
 def test_many_pages_ranked(tmp_path):
     servers = []
     for side in ("dev", "live"):
@@ -229,6 +244,66 @@ def test_many_pages_ranked(tmp_path):
     assert ranking.index("/big.html") < ranking.index("/small.html")
     assert "1 with no differences" in ranking and "/same.html" not in ranking
     assert json.loads(next(r.folder.glob("*big*/comparison.json")).read_text())["sizes"]
+
+
+@pytest.fixture
+def redesign():
+    """One site that shows its new design with ?new=1, except /judicial, which redirects and loses that."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            if path == "/judicial":
+                self.send_response(302)
+                self.send_header("Location", "/guide?id=7")
+                self.end_headers()
+                return
+            new = "new=1" in query
+            link = "/about?id=3&new=1#top" if new else "/about?id=3#top"
+            body = page(css="h2{color:red}" if new else "", extra=f'<p><a href="{link}">About</a></p>').encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_comparing_a_page_with_itself_after_a_redirect_fails(redesign, tmp_path):
+    r = run(tmp_path / "out", f"{redesign}/judicial", f"{redesign}/judicial?new=1", "--desktop")
+    assert r.code == 2
+    assert "both ended up at" in r.stdout and "/guide?id=7" in r.stdout
+    assert "no differences found" not in r.stdout
+
+
+def test_redirect_to_another_page_is_mentioned(redesign, tmp_path):
+    r = run(tmp_path / "out", f"{redesign}/guide?id=7&new=1", f"{redesign}/judicial", "--desktop")
+    assert r.code == 0 and "note: B ended up at" in r.stdout
+
+
+def test_ignore_param_pairs_pages_and_quiets_links(redesign, tmp_path):
+    for side, query in (("old", ""), ("new", "new=1")):
+        urls = [f"{redesign}/{p}".rstrip("?&") for p in (f"one?{query}", f"two?id=1&{query}")]
+        subprocess.run([sys.executable, str(INSPECT), *urls, "--desktop", "--out", str(tmp_path / side), "--settle",
+                        "0.2", "--freeze-animations"], check=True, capture_output=True)
+    r = run(tmp_path / "out", tmp_path / "old", tmp_path / "new", "--ignore-param", "new")
+    assert r.code == 0 and "2 pages compared" in r.stdout, r.stdout + r.stderr
+    assert "color rgb(0, 0, 0) → rgb(255, 0, 0)" in r.stdout and "link" not in r.stdout
+
+
+def test_paths_file_with_a_query_on_the_site_address(redesign, tmp_path):
+    (tmp_path / "paths.txt").write_text("/one\n/two?id=1\n")
+    r = run(tmp_path / "out", redesign, f"{redesign}/?new=1", "--paths-file", tmp_path / "paths.txt", "--desktop",
+            "--ignore-param", "new")
+    assert r.code == 0, r.stdout + r.stderr
+    assert f"B: {redesign}/one?new=1" in r.stdout and f"B: {redesign}/two?id=1&new=1" in r.stdout
+    assert "link" not in r.stdout
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):

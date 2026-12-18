@@ -31,12 +31,17 @@ Use the same `--click` and `--hide` options in steps 1 and 3.
 For many pages, give the two site addresses and a list of paths. Pages are ranked by how much changed:
 `compare_pages.py http://localhost:8000 https://example.com --paths-file paths.txt`
 
+When one site shows both versions, such as a preview at `?preview=1`, put the parameter on the second address and
+ignore it: `compare_pages.py https://example.com "https://example.com/?preview=1" --paths-file paths.txt
+--ignore-param preview`. This also works with two folders of captures.
+
 ## Options
 
 | Need | Options |
 |---|---|
 | Countdown, carousel or date that always differs | `--hide ".countdown"` |
 | A cookie banner covers the page | `--click "text=Accept"` |
+| Addresses differ only by a parameter | `--ignore-param preview` |
 | One screen size | `--desktop`, `--mobile` or `--size 768x1024` |
 | Every line, not the first 15 per section | `--all` |
 
@@ -49,6 +54,8 @@ For many pages, give the two site addresses and a list of paths. Pages are ranke
 | looks different, cause not found | The pictures differ but no listed change accounts for it. Look at the image |
 | new problems in B | Errors that A did not have |
 | moved only | Shifted because of something else on the page. Rarely a problem by itself |
+
+`FAILED: A and B both ended up at …` means a redirect sent both addresses to one page, so nothing was compared.
 
 1. Read the printed lists and compare them with the change that was intended. Anything else listed is a side effect.
 2. View the `<size>_change_<N>.png` files to see the changed areas, outlined in magenta. Skip

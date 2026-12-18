@@ -92,6 +92,8 @@ PAGES = {
         <main><h1>Menus</h1></main>""" + MENU_JS),
     "/wide": page("""<main><h1>Wide</h1><div id=wide style="width:500px;background:#eee">Too wide</div>
         <p id=cut style="width:90px;overflow:hidden;white-space:nowrap">A long sentence that is cut off</p></main>"""),
+    "/wide-bar": page("""<main><h1>Wide</h1><div id=wide style="width:500px">Too wide</div></main>
+        <div id=bar style="position:fixed;left:0;bottom:0;width:700px">Cookies</div>"""),
     "/motion": page("""<main><h1>Motion</h1><div id=spin>Spinning</div><div id=still>Stops when asked</div></main>""",
                     css="""@keyframes s{to{transform:translateX(50px)}}div{width:99px}
         #spin,#still{animation:s 1s infinite}
@@ -238,6 +240,10 @@ def test_reflow(check):
     r = check("/wide", "--only", "reflow")
     assert r.found("problem", "reflow") == {"div#wide"}, r.stdout
     assert r.found("look", "text-cut-off") == {"p#cut"}
+
+
+def test_reflow_does_not_blame_fixed_bars(check):
+    assert check("/wide-bar", "--only", "reflow").found("problem", "reflow") == {"div#wide"}
 
 
 def test_reduced_motion(check):

@@ -56,6 +56,9 @@ def parse_args():
     parser.add_argument("b", metavar="B", help="second version: URL, HTML file or capture folder")
     parser.add_argument("--paths-file", metavar="FILE",
                         help="compare many pages: A and B are site addresses, and FILE lists paths, one per line")
+    parser.add_argument("--ignore-param", action="append", default=[], metavar="NAME",
+                        help="treat addresses that differ only in this URL parameter as the same, e.g. preview for "
+                             "?preview=1, when pairing pages and comparing links; repeatable")
     parser.add_argument("--all", action="store_true", help=f"print every line, not the first {LINES_SHOWN} per section")
     parser.add_argument("--out", default="captures", metavar="DIR", help="parent folder (default: captures)")
     parser.add_argument("--tag", help="label to put in the folder name")
@@ -88,8 +91,25 @@ def parse_args():
     return args
 
 
-def page_key(url):
-    parsed = urlparse(url)
+def drop_params(url, names):
+    """The address without the named URL parameters. Everything else stays exactly as it was."""
+    if not names or "?" not in url:
+        return url
+    address, mark, fragment = url.partition("#")
+    path, _, query = address.partition("?")
+    kept = [part for part in query.split("&") if part.split("=")[0] not in names]
+    return path + ("?" + "&".join(kept) if kept else "") + mark + fragment
+
+
+def join_path(base, path):
+    """A page of a site. The site address can carry a query, such as https://example.com/?preview=1."""
+    site, _, query = base.partition("?")
+    url = site.rstrip("/") + "/" + path.lstrip("/")
+    return url + ("&" if "?" in url else "?") + query if query else url
+
+
+def page_key(url, ignore=()):
+    parsed = urlparse(drop_params(url, ignore))
     return (parsed.path.rstrip("/") or "/") + (f"?{parsed.query}" if parsed.query else "")
 
 
@@ -133,7 +153,7 @@ def get_pairs(args, root):
     for side in ("a", "b"):
         if side not in sides:
             base = getattr(args, side)
-            urls = [base.rstrip("/") + "/" + p.lstrip("/") for p in args.paths] if args.paths else [base]
+            urls = [join_path(base, p) for p in args.paths] if args.paths else [base]
             others = sides.get("b" if side == "a" else "a")
             jobs[side] = (start_capture(args, urls, size_options(args, others), root / side),
                           [inspect_page.full_url(u) for u in urls])
@@ -147,7 +167,8 @@ def get_pairs(args, root):
     if jobs.keys() == {"a", "b"} or len(sides["a"]) == len(sides["b"]) == 1:
         return list(zip(sides["a"], sides["b"], strict=True))
 
-    by_key = {side: {page_key(report["url"]): (folder, report) for folder, report in sides[side]} for side in sides}
+    by_key = {side: {page_key(report["url"], args.ignore_param): (folder, report) for folder, report in sides[side]}
+              for side in sides}
     for side, label in (("a", "B"), ("b", "A")):
         if len(by_key[side]) < len(sides[side]):
             print(f"note: {side.upper()} has several captures of some pages; using the newest of each")
@@ -164,8 +185,8 @@ def get_pairs(args, root):
 class Page:
     """One side of a comparison at one screen size."""
 
-    def __init__(self, folder, report, run, hosts):
-        self.folder, self.run = folder, run
+    def __init__(self, folder, report, run, hosts, ignore_params):
+        self.folder, self.run, self.ignore_params = folder, run, ignore_params
         parsed = urlparse(run.get("final_url") or report["url"])
         self.hosts = [host for host in hosts if host]
         # Links and images are compared without the site address, so dev and live versions of a page match.
@@ -177,7 +198,8 @@ class Page:
         data = json.loads((folder / f"{run['name']}_elements.json").read_text(encoding="utf-8"))
         self.elements, self.styles = data["elements"], data["styles"]
         for e in self.elements:
-            e["src"], e["href"] = self.local(e["src"]).split("?")[0], self.local(e["href"])
+            e["src"] = self.local(e["src"]).split("?")[0]
+            e["href"] = drop_params(self.local(e["href"]), ignore_params)
         self.styles = [{k: self.local(v) for k, v in style.items()} for style in self.styles]
         shot = run["screenshots"].get("full")
         self.image = Image.open(folder / shot).convert("RGB") if shot else None
@@ -572,7 +594,14 @@ def save_labelled(sheet, labels, width, path):
 
 # ---------------------------------------------------------------- one page
 
-def compare_run(capture_a, capture_b, run_a, run_b, out):
+def same_page_twice(capture_a, capture_b, run_a, run_b):
+    """Where both sides ended up, if two different addresses led to the same one."""
+    asked, ended = [{address.rstrip("/") for address in pair} for pair in (
+        (capture_a[1]["url"], capture_b[1]["url"]), (run_a.get("final_url") or "", run_b.get("final_url") or ""))]
+    return run_a["final_url"] if len(asked) == 2 and len(ended) == 1 and ended != {""} else None
+
+
+def compare_run(capture_a, capture_b, run_a, run_b, out, ignore_params=()):
     """Compare one page at one size. Returns {"name", "sections": {title: [lines]}, "percent", "notes", "error"}."""
     size = run_a["name"]
     result = {"name": size, "sections": {}, "percent": None, "pieces": 0, "notes": [], "error": None}
@@ -580,6 +609,13 @@ def compare_run(capture_a, capture_b, run_a, run_b, out):
         if run["error"]:
             result["error"] = f"{label} could not be loaded: {run['error']}"
             return result
+    same = same_page_twice(capture_a, capture_b, run_a, run_b)
+    if same:
+        result["error"] = f"A and B both ended up at {same}, so there was only one page to compare. Check the redirect"
+        return result
+    for label, (_, report), run in (("A", capture_a, run_a), ("B", capture_b, run_b)):
+        if (run.get("final_url") or report["url"]).rstrip("/") != report["url"].rstrip("/"):
+            result["notes"].append(f"{label} ended up at {run['final_url']}")
     for label, (folder, _) in (("A", capture_a), ("B", capture_b)):
         if not (folder / f"{size}_elements.json").is_file():
             result["error"] = f"{label} has no {size}_elements.json; capture it again with the current inspect_page.py"
@@ -588,7 +624,7 @@ def compare_run(capture_a, capture_b, run_a, run_b, out):
         result["notes"].append(f"A answered HTTP {run_a.get('status')}, B answered HTTP {run_b.get('status')}")
     hosts = [urlparse(run.get("final_url") or capture[1]["url"]).netloc
              for capture, run in ((capture_a, run_a), (capture_b, run_b))]
-    a, b = Page(*capture_a, run_a, hosts), Page(*capture_b, run_b, hosts)
+    a, b = Page(*capture_a, run_a, hosts, ignore_params), Page(*capture_b, run_b, hosts, ignore_params)
     pairs = match_elements(a.elements, b.elements)
     found = compare_elements(a, b, pairs)
 
@@ -608,7 +644,8 @@ def compare_run(capture_a, capture_b, run_a, run_b, out):
         sections[title] = [describe_subtree(side, i) for i in indexes]
     sections["looks different, cause not found"] = [
         f"{r['width']}x{r['height']}px area at {r['y']}px down, in {r['inside']}" for r in looks]
-    lines_a, lines_b = ([side.local(line) for line in inspect_page.problem_lines(side.run)] for side in (a, b))
+    lines_a, lines_b = ([" ".join(drop_params(word, ignore_params) for word in side.local(line).split(" "))
+                         for line in inspect_page.problem_lines(side.run)] for side in (a, b))
     sections["new problems in B"] = list((Counter(lines_b) - Counter(lines_a)).elements())
     sections["problems only in A"] = list((Counter(lines_a) - Counter(lines_b)).elements())
     sections["moved only"] = []
@@ -637,11 +674,11 @@ def describe_subtree(side, top):
     return name(element)
 
 
-def compare_page(capture_a, capture_b, out):
+def compare_page(capture_a, capture_b, out, ignore_params=()):
     (_, report_a), (_, report_b) = capture_a, capture_b
     out.mkdir(parents=True, exist_ok=True)
     runs_b = {run["name"]: run for run in report_b["runs"]}
-    results = [compare_run(capture_a, capture_b, run, runs_b[run["name"]], out)
+    results = [compare_run(capture_a, capture_b, run, runs_b[run["name"]], out, ignore_params)
                for run in report_a["runs"] if run["name"] in runs_b]
     notes = []
     skipped = {run["name"] for run in report_a["runs"]} ^ set(runs_b)
@@ -725,7 +762,7 @@ def main():
         print(f"[{n}/{len(pairs)}] comparing {capture_a[1]['url']}", file=sys.stderr, flush=True)
         key = re.sub(r"[^A-Za-z0-9._]+", "-", page_key(capture_a[1]["url"])).strip("-")[:100] or "home"
         out = root if len(pairs) == 1 else root / f"{n:0{len(str(len(pairs)))}}_{key}"
-        pages.append(compare_page(capture_a, capture_b, out))
+        pages.append(compare_page(capture_a, capture_b, out, args.ignore_param))
         outs.append(out)
         print_page(pages[-1], out, args.all)
     if len(pages) > 1:
