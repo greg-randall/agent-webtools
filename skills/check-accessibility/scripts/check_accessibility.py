@@ -282,14 +282,19 @@ WAVE_START_JS = """async () => {
   const tab = (await chrome.tabs.query({})).find(t => /^(https?|file):/.test(t.url || ''));
   await serviceworker.func.runWave(tab.id, tab.url);
 }"""
-# WAVE puts its icon after images and form fields, and first inside everything else.
+# WAVE puts its icon right after images, form fields, buttons and empty labels. For everything else it goes inside,
+# first or last. So an icon that follows some other element, or text, belongs to the element around it.
 WAVE_ELEMENTS_JS = """() => [...document.querySelectorAll('img.wave5icon')].map(icon => {
-  let node = icon.previousSibling;
-  while (node && node.nodeType === 1 && node.classList.contains('wave5icon')) node = node.previousSibling;
-  const el = node ? icon.previousElementSibling && [...function* () { for (let e = icon.previousElementSibling; e;
-    e = e.previousElementSibling) yield e; }()].find(e => !e.classList.contains('wave5icon')) : icon.parentElement;
+  const label = icon.alt.replace(/^[^:]*: /, '');
+  let before = icon.previousSibling;
+  while (before && before.nodeType === 1 && before.matches('.wave5icon, .wave5text')) before = before.previousSibling;
+  const follows = before && before.nodeType === 1 && (before.matches('img, input, select, textarea, button, iframe, '
+      + 'video, audio, object, embed, canvas, svg, [role=button]')
+      || before.matches('label') && !before.innerText.trim())
+    && (label !== 'Device dependent event handler' || [...before.attributes].some(a => a.name.startsWith('on')));
+  const el = follows ? before : icon.parentElement;
   const whole = !el || el.id === 'wave5topbar';
-  return {label: icon.alt.replace(/^[^:]*: /, ''), whole, inside: whole || __a11y.inside(el),
+  return {label, whole, inside: whole || __a11y.inside(el),
           ...(whole ? {element: 'whole page', html: null} : __a11y.describe(el)), box: null};
 })"""
 

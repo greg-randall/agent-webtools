@@ -105,6 +105,9 @@ PAGES = {
         <label for=e>Email</label><input id=e name=e aria-describedby=msg required><p id=msg role=alert></p>
         <button>Send</button></form></main><script>signup.addEventListener('submit', ev => { ev.preventDefault();
         msg.textContent = 'Email is required'; e.setAttribute('aria-invalid', true); e.focus(); })</script>"""),
+    "/wave": page("""<main><h1>Icons</h1><div id=chat onclick="1">Chat</div><div id=card onclick="1"><img alt=Shop
+        src="/light.png"></div><button id=empty></button><img id=pic src="/light.png"><select id=pick><option>1</option>
+        </select><p id=small style="font-size:8px">Tiny words that are hard to read for everyone</p></main>"""),
     "/shared1": page(HEADER + "<main><h1>One</h1><p>Fine</p></main>"),
     "/shared2": page(HEADER + '<main><h1>Two</h1><p id=pale style="color:#bbb">Pale</p></main>'),
 }
@@ -285,4 +288,12 @@ def test_wave(check):
     assert {"alt_missing", "contrast", "title_invalid", "language_missing"} <= r.found("wave_error"), r.stdout
     assert "p#pale" in r.found("wave_error", "contrast")
     assert "heading_skipped" in r.found("wave_alert")
+    assert "whole page" in r.found("wave_error", "title_invalid")
     assert re.search(r"WAVE \d+\.\d+", r.stdout)
+
+
+def test_wave_results_name_the_right_element(check):
+    """WAVE marks elements in three ways: an icon first inside, last inside, or just after."""
+    r = check("/wave", "--only", "reflow", "--wave")
+    named = {f["element"].split(' "')[0] for f in r.reports[0]["findings"] if f["level"].startswith("wave")}
+    assert named == {"div#chat", "div#card", "button#empty", "img#pic", "select#pick", "p#small"}, r.stdout
