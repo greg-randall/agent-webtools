@@ -55,6 +55,8 @@ PAGES = {
         a.src = a.dataset.src; o.disconnect(); } })).observe(a)</script>""",
     "/menu": VIEWPORT + """<style>body{margin:0}a{display:block;width:200px;height:50px;background:#fff}
         a:hover{background:rgb(255,0,0)}</style><body><nav><a href=#>One</a><a href=#>Two</a></nav>""",
+    "/banner": VIEWPORT + """<style>body{margin:0}#b{position:fixed;inset:0;background:rgb(255,0,0)}</style><body>
+        <div id=b><button onclick="b.remove()">I understand</button></div>""",
     "/wide": VIEWPORT + '<body><div id="too-wide" style="width:3000px;height:20px">x</div>',
     "/wide-clipped": VIEWPORT + '<style>body{overflow-x:hidden}</style><body><div style="width:3000px">x</div>',
     "/never-loads": VIEWPORT + "<body><h1>Visible</h1><img src=/hang>",
@@ -251,6 +253,15 @@ def test_hover_shots(site, tmp_path):
 def test_hover_with_no_match_says_so(site, tmp_path):
     r = inspect(tmp_path / "out", f"{site}/menu", "--desktop", "--hover", ".nope")
     assert "nothing matches --hover" in r.stdout
+
+
+def test_click_removes_a_banner_before_the_first_screenshot(site, tmp_path):
+    r = inspect(tmp_path / "out", f"{site}/banner", "--click", "text=I understand", "--click", "#not-there")
+    for name in ("desktop", "mobile"):
+        image = Image.open(r.folders[0] / f"{name}_first-screen.png").convert("RGB")
+        assert image.getpixel((300, 400)) == (255, 255, 255)
+    assert "nothing to click for '#not-there' [desktop, mobile]" in r.stdout
+    assert "I understand" not in r.stdout
 
 
 def test_sideways_scrolling_is_a_problem_unless_clipped(site, tmp_path):

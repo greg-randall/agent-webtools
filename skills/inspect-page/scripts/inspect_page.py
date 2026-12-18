@@ -17,6 +17,7 @@ Examples:
     inspect_page.py http://localhost:8000/ --only checks
     inspect_page.py http://localhost:8000/ --mobile --tag after-fix
     inspect_page.py http://localhost:8000/ --desktop --hover "nav a"
+    inspect_page.py http://localhost:8000/ --click "text=Accept cookies"
     inspect_page.py --urls-file pages.txt --out captures/before
 
 Exit code: 0 done, 1 problems found (only with --fail-on-problems), 2 a page could not be loaded or bad arguments.
@@ -127,6 +128,8 @@ def parse_args():
     what.add_argument("--only", choices=["screenshots", "checks"],
                       help="screenshots: images, and just a count of problems. checks: problems, no images")
     what.add_argument("--full", action="store_true", help="also save network, console, HTML and text files")
+    what.add_argument("--click", action="append", default=[], metavar="SELECTOR",
+                      help="click this after loading, e.g. 'text=Accept cookies' to clear a banner; repeatable")
     what.add_argument("--hover", metavar="SELECTOR",
                       help="also screenshot each matching element while hovered (not on phones). "
                            f"Presets: {', '.join(HOVER_PRESETS)}")
@@ -363,6 +366,14 @@ def capture(page, url, size, args, folder, run):
         run["load_timeout"] = True
     page.wait_for_timeout(args.settle * 1000)
     run["status"], run["final_url"] = response.status if response else None, page.url
+
+    for selector in args.click:
+        target = page.locator(selector).filter(visible=True).first
+        if target.count():
+            target.click(timeout=5000)
+            page.wait_for_timeout(500)
+        else:
+            run["notes"].append(f"nothing to click for {selector!r}")
 
     if args.only != "checks":
         shots["first_screen"] = f"{name}_first-screen.png"
