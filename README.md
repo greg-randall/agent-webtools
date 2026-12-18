@@ -6,6 +6,7 @@ Web development tools for coding agents, and for people. Each tool is an ordinar
 | Tool | What it does |
 |---|---|
 | [`inspect-page`](skills/inspect-page/) | Opens pages at desktop and phone sizes, takes screenshots, and lists problems: JavaScript and console errors, failed requests, broken images, videos and fonts, and sideways scrolling |
+| [`compare-pages`](skills/compare-pages/) | Compares two versions of a page, such as before and after a change or dev and production. Lists what changed, separately from what only moved, with the changed areas outlined |
 
 ## Install
 
@@ -37,6 +38,22 @@ http://localhost:8000/
 ```
 
 Run it with `--help` for all options.
+
+```
+python3 skills/compare-pages/scripts/compare_pages.py http://localhost:8000/ https://example.com/
+```
+
+```
+A: http://localhost:8000/
+B: https://example.com/
+  desktop: differences found (0.4% of the picture changed)
+  changed:
+    - a.button "Apply": border-radius 0px → 8px; padding 12px 20px → 16px 20px; 8px taller [desktop]
+  moved only:
+    - 8px down: 5 elements, first h2 "Hours" [desktop]
+```
+
+`compare-pages` uses `inspect-page` to take its captures, so install both.
 
 Captures can contain private page content. `captures/` is ignored by git in this repo; do the same in yours.
 

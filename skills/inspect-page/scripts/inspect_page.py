@@ -135,7 +135,8 @@ ELEMENTS_JS = """(props) => {
     const css = getComputedStyle(el);
     if (css.display === 'none') return;
     const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0 && css.visibility === 'visible') {
+    // <picture> only chooses which image file to load, so it is passed over like an invisible wrapper.
+    if (r.width > 0 && r.height > 0 && css.visibility === 'visible' && el.tagName !== 'PICTURE') {
       const style = {};
       for (const p of props) style[p] = css.getPropertyValue(p);
       for (const side of ['top', 'right', 'bottom', 'left'])  // an absent border still has a color; leave it out

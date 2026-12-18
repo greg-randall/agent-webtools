@@ -164,9 +164,12 @@ def get_pairs(args, root):
 class Page:
     """One side of a comparison at one screen size."""
 
-    def __init__(self, folder, report, run):
+    def __init__(self, folder, report, run, shared_host):
         self.folder, self.run = folder, run
         parsed = urlparse(run.get("final_url") or report["url"])
+        # Subdomains too: links to shop.localhost:8000 on dev and shop.example.com on live are the same link.
+        self.host = re.compile(rf"https?://([\w.-]+\.)?{re.escape(parsed.netloc)}(?![\w.-])") if parsed.netloc else None
+        self.shared_host = shared_host
         # Links and images are compared without the site address, so dev and live versions of a page match.
         self.origins = [f"{parsed.scheme}://{parsed.netloc}"]
         if parsed.scheme == "file":
@@ -185,7 +188,7 @@ class Page:
     def local(self, text):
         for origin in self.origins:
             text = text.replace(origin, "")
-        return text
+        return self.host.sub(lambda m: f"//{m[1] or ''}{self.shared_host}", text) if self.host else text
 
     def box(self, i):
         """Element box in screenshot pixels: left, top, right, bottom, kept inside the picture."""
@@ -195,8 +198,14 @@ class Page:
         return left, top, max(left, min(right, self.image.width)), max(top, min(bottom, self.image.height))
 
 
+def image_name(src):
+    """File name without what sites add when they resize or convert an image: photo-300x200.jpg.webp -> photo.jpg"""
+    file = re.sub(r"(\.(?:jpe?g|png|gif))\.(?:webp|avif)$", r"\1", Path(src).name, flags=re.IGNORECASE)
+    return re.sub(r"-\d+x\d+(?=\.\w+$)", "", file)
+
+
 def content(e):
-    return e["text"] or Path(e["src"]).name
+    return e["text"] or image_name(e["src"])
 
 
 MATCH_KEYS = [
@@ -260,7 +269,9 @@ def compare_elements(a, b, pairs):
         same_parent = parent is not None and to_b.get(parent) == new["parent"]
         change = {}
         for field in ("text", "src", "href", "alt"):
-            if old[field] != new[field]:
+            same_image = field == "src" and str(Path(old["src"]).parent) == str(Path(new["src"]).parent) \
+                and image_name(old["src"]) == image_name(new["src"])
+            if old[field] != new[field] and not same_image:
                 change[field] = (old[field], new[field])
         for prop, values in styles[i].items():
             from_parent = same_parent and prop in inspect_page.INHERITED_STYLES and styles[parent].get(prop) == values
@@ -507,8 +518,13 @@ def compare_pictures(a, b, pairs, found, size, out, labels):
     unexplained = []
     for region in regions:
         # A change to something huge, such as the page background, does not explain a small area inside it.
-        near_changed = [box for box in changed if area(box) <= 4 * area(region)]
-        if not any(overlap(region, box) >= area(region) / 2 for box in new_or_gone + near_changed):
+        part = cells.crop(tuple(v // unit for v in (region[0], region[1], region[2] + unit - 1, region[3] + unit - 1)))
+        before = part.histogram()[255]
+        for x0, y0, x1, y1 in new_or_gone + [box for box in changed if area(box) <= 4 * area(region)]:
+            x0, x1, y0, y1 = (v // unit for v in (x0 - region[0], x1 - region[0], y0 - region[1], y1 - region[1]))
+            if x1 > 0 and y1 > 0 and x0 < part.width and y0 < part.height:
+                part.paste(0, (max(x0, 0), max(y0, 0), min(x1, part.width), min(y1, part.height)))
+        if part.histogram()[255] > before / 4:
             inside = [(area(box), i) for i in range(len(a.elements))
                       if overlap(box := placed(a, place_a, i), region) >= area(region) / 2]
             element = a.elements[min(inside)[1]] if inside else None
@@ -567,7 +583,8 @@ def compare_run(capture_a, capture_b, run_a, run_b, out):
             return result
     if run_a.get("status") != run_b.get("status"):
         result["notes"].append(f"A answered HTTP {run_a.get('status')}, B answered HTTP {run_b.get('status')}")
-    a, b = Page(*capture_a, run_a), Page(*capture_b, run_b)
+    shared_host = urlparse(run_b.get("final_url") or capture_b[1]["url"]).netloc
+    a, b = Page(*capture_a, run_a, shared_host), Page(*capture_b, run_b, shared_host)
     pairs = match_elements(a.elements, b.elements)
     found = compare_elements(a, b, pairs)
 

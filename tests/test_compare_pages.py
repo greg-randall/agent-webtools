@@ -183,6 +183,27 @@ def test_before_folder_against_the_page_now(tmp_path):
     assert old.code == 2 and "capture it again" in old.stdout
 
 
+def test_dev_and_live_noise_is_ignored(compare, tmp_path):
+    photo(tmp_path / "a/photo.jpg")
+    photo(tmp_path / "b/photo-400x300.jpg")
+    html = '<section><a href="{}">Shop</a>{}</section>'
+    image = '<img src="{}" width=400 height=300>'
+    r = compare(page(extra=html.format("x", image.format("photo.jpg"))),
+                page(extra=html.format("x", f"<picture>{image.format('photo-400x300.jpg')}</picture>")), "--desktop")
+    assert "desktop: no differences found" in r.stdout, r.stdout
+
+
+def test_links_to_sister_sites_match():
+    sys.path.insert(0, str(TOOL.parent))
+    import compare_pages
+    side = compare_pages.Page.__new__(compare_pages.Page)
+    side.origins, side.shared_host = ["http://site.localhost:80"], "example.com"
+    side.host = compare_pages.re.compile(r"https?://([\w.-]+\.)?site\.localhost:80(?![\w.-])")
+    assert side.local("http://shop.site.localhost:80/cart") == "//shop.example.com/cart"
+    assert side.local("http://site.localhost:80/about") == "/about"
+    assert side.local("https://other.org/") == "https://other.org/"
+
+
 def test_many_pages_ranked(tmp_path):
     servers = []
     for side in ("dev", "live"):
