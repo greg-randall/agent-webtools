@@ -417,12 +417,8 @@ def inspect(browser, phone_options, url, size, args, folder):
     return run
 
 
-def capture(page, url, size, args, folder, run):
-    name, shots = size["name"], run["screenshots"]
-
-    def shoot(path, **options):
-        page.screenshot(path=path, animations="disabled" if args.freeze_animations else "allow", **options)
-
+def load_page(page, url, args, run):
+    """Open a page, wait for it to settle, and do what --click and --hide ask."""
     run["load_timeout"] = False
     response = page.goto(url, wait_until="commit")
     try:
@@ -443,6 +439,14 @@ def capture(page, url, size, args, folder, run):
     if args.hide:
         run["notes"] += [f"nothing matches --hide {s!r}" for s in page.evaluate(HIDE_JS, args.hide)]
 
+
+def capture(page, url, size, args, folder, run):
+    name, shots = size["name"], run["screenshots"]
+
+    def shoot(path, **options):
+        page.screenshot(path=path, animations="disabled" if args.freeze_animations else "allow", **options)
+
+    load_page(page, url, args, run)
     if args.only != "checks":
         shots["first_screen"] = f"{name}_first-screen.png"
         shoot(folder / shots["first_screen"])
