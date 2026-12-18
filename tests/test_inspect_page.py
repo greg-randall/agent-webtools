@@ -116,7 +116,7 @@ class Result:
 
 def inspect(out, *args):
     proc = subprocess.run([sys.executable, str(TOOL), "--settle", "0.3", "--out", str(out), *map(str, args)],
-                          capture_output=True, text=True, timeout=180)
+                          capture_output=True, text=True, timeout=180, check=False)
     return Result(proc, out)
 
 
@@ -131,6 +131,7 @@ def test_default_run_is_desktop_and_mobile_screenshots_and_report(site, tmp_path
     assert r.files() == {"desktop_first-screen.png", "desktop_full.png", "mobile_first-screen.png", "mobile_full.png",
                          "report.json"}
     assert "no problems found" in r.stdout
+    assert [(run["width"], run["height"]) for run in r.reports[0]["runs"]] == [(1366, 768), (390, 844)]
     assert str(r.folders[0]) in r.stdout
 
 
@@ -254,7 +255,8 @@ def test_hover_with_no_match_says_so(site, tmp_path):
 
 def test_sideways_scrolling_is_a_problem_unless_clipped(site, tmp_path):
     r = inspect(tmp_path / "out", f"{site}/wide", "--only", "checks")
-    assert "div#too-wide" in r.stdout and "[desktop, mobile]" in r.stdout
+    for name in ("desktop", "mobile"):
+        assert re.search(rf"scrolls sideways by \d+px; widest element: div#too-wide \[{name}\]", r.stdout)
     assert "no problems found" in inspect(tmp_path / "b", f"{site}/wide-clipped", "--only", "checks").stdout
 
 

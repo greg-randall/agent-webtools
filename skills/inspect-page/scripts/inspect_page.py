@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""Open web pages in a real browser, take screenshots, and list what is wrong with them.
+
+By default every page is loaded twice, as a desktop window and as an emulated phone. Each page gets its own folder,
+<out>/<time>_[<tag>_]<url>/, holding for each screen size:
+    <size>_first-screen.png   what is visible before scrolling
+    <size>_full.png           the whole page (it is scrolled through first, so lazy-loaded images appear)
+    <size>_part_<N>.png       the same image cut into readable pieces, when the page is tall
+    <size>_hover_<N>.png      with --hover: the screen while each matching element is hovered
+and always report.json, which holds everything that was found. --full adds network, console, HTML and text files.
+
+Problems listed: page errors, console errors, HTTP errors, failed requests, broken images, videos and fonts, sideways
+scrolling, and pages that never finish loading.
+
+Examples:
+    inspect_page.py http://localhost:8000/
+    inspect_page.py http://localhost:8000/ --only checks
+    inspect_page.py http://localhost:8000/ --mobile --tag after-fix
+    inspect_page.py http://localhost:8000/ --desktop --hover "nav a"
+    inspect_page.py --urls-file pages.txt --out captures/before
+
+Exit code: 0 done, 1 problems found (only with --fail-on-problems), 2 a page could not be loaded or bad arguments.
+"""
+import argparse
+import contextlib
+import json
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlparse
+
+from PIL import Image
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
+
+DESKTOP = {"name": "desktop", "width": 1366, "height": 768, "phone": False}
+MOBILE = {"name": "mobile", "width": 390, "height": 844, "phone": True}
+PHONE_SCALE = 2
+PHONE_USER_AGENT_FROM = "Pixel 7"  # Playwright keeps this preset's user agent in step with its Chromium version
+HOVER_PRESETS = {
+    "wp-nav": "header .wp-block-navigation__container > li > a, header .wp-block-navigation__container > li > button",
+}
+SLICE_PX = 1500  # tall images get shrunk when an agent views them, which makes text unreadable
+SLICE_OVERLAP_PX = 60  # so a line of text cut by one slice is whole in the next
+MAX_SCROLL_STEPS = 500  # safety stop for endless-scroll pages; reported when reached
+MAX_SCROLL_PASSES = 4  # lazy-loaders sometimes miss a single fast pass
+NETWORK_IDLE_SECONDS = 5
+ABORTED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED")  # cancelled by the page itself, e.g. analytics beacons
+Image.MAX_IMAGE_PIXELS = None  # these are our own screenshots, not untrusted files
+
+SCROLL_JS = """async (maxSteps) => {
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const go = y => window.scrollTo({top: y, left: 0, behavior: 'instant'});
+  const root = document.documentElement;
+  const step = Math.max(200, Math.floor(window.innerHeight * 0.8));
+  let y = 0, steps = 0;
+  while (y < root.scrollHeight && steps < maxSteps) { go(y); await pause(100); y += step; steps += 1; }
+  const capped = y < root.scrollHeight;
+  go(0);
+  return {steps, capped};
+}"""
+
+WAITING_IMAGES_JS = """() => ({
+  height: document.documentElement.scrollHeight,
+  pending: [...document.images].filter(i => !i.complete || (i.currentSrc || i.src).startsWith('data:')).length,
+})"""
+
+PAGE_JS = """async () => {
+  const root = document.documentElement;
+  const shown = el => el.getClientRects().length > 0;
+  const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '')
+    + [...el.classList].map(c => '.' + c).join('');
+  const broken = async i => {
+    // A zero width alone is not proof: an SVG without a size is fine. decode() settles it.
+    if (!(i.currentSrc || i.src) || !i.complete || i.naturalWidth) return false;
+    try { await i.decode(); return false; } catch { return true; }
+  };
+  const images = await Promise.all([...document.images].map(async i => ({
+    src: i.currentSrc || i.src, alt: i.getAttribute('alt'), natural_width: i.naturalWidth,
+    natural_height: i.naturalHeight, loaded: i.complete, visible: shown(i), broken: await broken(i)})));
+  const videos = [...document.querySelectorAll('video')].map(v => ({
+    src: v.currentSrc || v.src, visible: shown(v), paused: v.paused, ready_state: v.readyState,
+    error: v.error ? v.error.message || 'code ' + v.error.code : v.networkState === 3 ? 'no usable source' : null}));
+  const fonts = [...document.fonts].map(f => ({family: f.family, weight: f.weight, style: f.style, status: f.status}));
+
+  const clips = el => ['hidden', 'clip'].includes(getComputedStyle(el).overflowX);
+  const overflow = root.scrollWidth - root.clientWidth;
+  let sideways = null;
+  if (overflow > 1 && !clips(root) && !(document.body && clips(document.body))) {
+    const contained = el => { for (let p = el.parentElement; p && p !== document.body; p = p.parentElement)
+      if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
+    let widest = null, right = root.clientWidth + 1;
+    for (const el of document.querySelectorAll('body *')) {
+      const edge = el.getBoundingClientRect().right + window.scrollX;
+      if (edge > right && !contained(el)) { widest = el; right = edge; }
+    }
+    sideways = {overflow_px: overflow, element: widest ? name(widest) : null};
+  }
+  const nav = performance.getEntriesByType('navigation')[0];
+  const paint = performance.getEntriesByName('first-contentful-paint')[0];
+  return {
+    title: document.title, page_width: root.scrollWidth, page_height: root.scrollHeight, sideways_scroll: sideways,
+    text: document.body ? document.body.innerText : '', media: {images, videos, fonts},
+    timing_ms: {first_byte: nav ? nav.responseStart : null, first_contentful_paint: paint ? paint.startTime : null,
+                dom_ready: nav && nav.domContentLoadedEventEnd || null, load: nav && nav.loadEventEnd || null},
+  };
+}"""
+
+
+def parse_size(text):
+    match = re.fullmatch(r"([1-9]\d*)[xX]([1-9]\d*)", text)
+    if not match:
+        raise argparse.ArgumentTypeError(f"size must look like 1366x768, got {text!r}")
+    width, height = int(match[1]), int(match[2])
+    return {"name": f"{width}x{height}", "width": width, "height": height, "phone": False}
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("urls", nargs="*", metavar="URL", help="page address or local HTML file")
+    parser.add_argument("--urls-file", metavar="FILE", help="read more URLs from a file, one per line (# for comments)")
+
+    what = parser.add_argument_group("what to do")
+    what.add_argument("--only", choices=["screenshots", "checks"],
+                      help="screenshots: images, and just a count of problems. checks: problems, no images")
+    what.add_argument("--full", action="store_true", help="also save network, console, HTML and text files")
+    what.add_argument("--hover", metavar="SELECTOR",
+                      help="also screenshot each matching element while hovered (not on phones). "
+                           f"Presets: {', '.join(HOVER_PRESETS)}")
+    what.add_argument("--no-slices", action="store_true", help="do not cut tall screenshots into pieces")
+
+    size = parser.add_argument_group("screen sizes (default: --desktop --mobile)")
+    size.add_argument("--desktop", action="store_true", help="{width}x{height} window".format(**DESKTOP))
+    size.add_argument("--mobile", action="store_true",
+                      help="{width}x{height} emulated phone: touch, high density, phone user agent".format(**MOBILE))
+    size.add_argument("--size", action="append", type=parse_size, default=[], metavar="WxH",
+                      help="plain window of any size, repeatable")
+
+    browser = parser.add_argument_group("browser")
+    browser.add_argument("--browser", choices=["chromium", "chrome", "camoufox"], default="chromium",
+                         help="chromium: Playwright's own (default). chrome: installed Google Chrome. "
+                              "camoufox: Firefox-based, for sites that block the others; no phone emulation")
+    browser.add_argument("--headed", action="store_true", help="show the browser window")
+    browser.add_argument("--settle", type=float, default=1.0, metavar="SEC",
+                         help="extra wait for late changes (default: 1)")
+    browser.add_argument("--timeout", type=float, default=60.0, metavar="SEC",
+                         help="longest wait for a page to load, or for one screenshot (default: 60)")
+    browser.add_argument("--freeze-animations", action="store_true",
+                         help="finish CSS animations before each screenshot, so repeat runs match")
+    browser.add_argument("--insecure", action="store_true", help="accept invalid HTTPS certificates")
+
+    output = parser.add_argument_group("output")
+    output.add_argument("--out", default="captures", metavar="DIR", help="parent folder (default: captures)")
+    output.add_argument("--tag", help="label to put in the folder name, e.g. before-fix")
+    output.add_argument("--fail-on-problems", action="store_true", help="exit 1 if any problem is found")
+
+    args = parser.parse_args()
+    if args.only == "checks" and args.hover:
+        parser.error("--hover takes screenshots, so it cannot be combined with --only checks")
+    if args.urls_file:
+        try:
+            lines = Path(args.urls_file).read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            parser.error(f"cannot read --urls-file: {exc}")
+        args.urls += [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+    if not args.urls:
+        parser.error("give at least one URL, or --urls-file")
+    args.urls = [full_url(url) for url in args.urls]
+    args.sizes = [s for s, wanted in ((DESKTOP, args.desktop), (MOBILE, args.mobile)) if wanted] + args.size
+    args.sizes = args.sizes or [DESKTOP, MOBILE]
+    return args
+
+
+def full_url(text):
+    """Accept addresses as people type them: localhost:8000, example.com/page, page.html."""
+    if re.match(r"[a-z][a-z0-9+.-]*://|(data|about):", text, re.IGNORECASE):
+        return text
+    if Path(text).is_file():
+        return Path(text).resolve().as_uri()
+    local = re.match(r"(localhost|[\w.-]+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1\])(?=[:/?#]|$)", text, re.IGNORECASE)
+    return ("http://" if local else "https://") + text
+
+
+def slug(text):
+    return re.sub(r"[^A-Za-z0-9._]+", "-", text).strip("-")
+
+
+def make_folder(args, url):
+    parsed = urlparse(url)
+    pieces = [parsed.netloc, *parsed.path.split("/"), parsed.query]
+    # The folder name is only for people to recognise; report.json has the exact URL.
+    name = "_".join(filter(None, map(slug, pieces)))[:120] or parsed.scheme
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    base = "_".join(filter(None, [stamp, slug(args.tag or ""), name]))
+    for n in range(1, 10000):
+        folder = Path(args.out) / (base if n == 1 else f"{base}_{n}")
+        try:
+            folder.mkdir(parents=True)
+            return folder
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"too many folders named {base}")
+
+
+@contextlib.contextmanager
+def open_browser(args):
+    """Yields (browser, options that turn a context into a phone)."""
+    if args.browser == "camoufox":
+        from camoufox.sync_api import Camoufox  # only needed for this option
+        with Camoufox(headless=not args.headed) as browser:
+            yield browser, {"device_scale_factor": PHONE_SCALE}
+        return
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chrome" if args.browser == "chrome" else None, headless=not args.headed)
+        yield browser, {"device_scale_factor": PHONE_SCALE, "is_mobile": True, "has_touch": True,
+                        "user_agent": p.devices[PHONE_USER_AGENT_FROM]["user_agent"]}
+        browser.close()
+
+
+class Recorder:
+    """Collects what the page does. Handlers only store things; nothing slow may happen inside them."""
+
+    def __init__(self, page):
+        self.start = time.time() * 1000
+        self.requests, self.responses, self.finished, self.failures = [], {}, set(), {}
+        self.console, self.page_errors, self.dialogs = [], [], []
+        # Lambdas, because Playwright cannot attach built-in methods such as list.append.
+        page.on("request", lambda r: self.requests.append(r))
+        page.on("response", lambda r: self.responses.__setitem__(r.request, r))
+        page.on("requestfinished", lambda r: self.finished.add(r))
+        page.on("requestfailed", lambda r: self.failures.__setitem__(r, r.failure or "failed"))
+        page.on("console", self.on_console)
+        page.on("pageerror", lambda e: self.page_errors.append(
+            {"at_ms": self.now(), "name": e.name, "message": e.message, "stack": e.stack}))
+        page.on("dialog", self.on_dialog)
+
+    def now(self):
+        return round(time.time() * 1000 - self.start)
+
+    def on_console(self, message):
+        where = message.location or {}
+        self.console.append({"at_ms": self.now(), "type": message.type, "text": message.text,
+                             "url": where.get("url"), "line": where.get("lineNumber")})
+
+    def on_dialog(self, dialog):
+        self.dialogs.append({"at_ms": self.now(), "type": dialog.type, "message": dialog.message})
+        dialog.dismiss()
+
+    def describe_requests(self):
+        rows = []
+        for request in self.requests:
+            response, timing = self.responses.get(request), request.timing
+            began = timing["startTime"]
+            row = {"url": request.url, "method": request.method, "type": request.resource_type,
+                   "status": response.status if response else None, "failure": self.failures.get(request),
+                   "unfinished": request not in self.finished and request not in self.failures,
+                   "start_ms": round(began - self.start) if began > 0 else None,
+                   "first_byte_ms": round(timing["responseStart"]) if timing["responseStart"] >= 0 else None,
+                   "total_ms": round(timing["responseEnd"]) if timing["responseEnd"] >= 0 else None, "bytes": None}
+            if request in self.finished:
+                with contextlib.suppress(PlaywrightError):  # sizes are unavailable for some cached responses
+                    row["bytes"] = request.sizes()["responseBodySize"]
+            rows.append(row)
+        return rows
+
+
+def scroll_through(page, notes):
+    """Scroll down and back until lazy-loaded images have stopped arriving."""
+    previous = None
+    for _ in range(MAX_SCROLL_PASSES):
+        scrolled = page.evaluate(SCROLL_JS, MAX_SCROLL_STEPS)
+        page.wait_for_timeout(300)
+        state = page.evaluate(WAITING_IMAGES_JS)
+        if state["pending"] == 0 or state == previous:
+            break
+        previous = state
+    if scrolled["capped"]:
+        notes.append(f"stopped scrolling after {MAX_SCROLL_STEPS} steps; the page may be longer than captured")
+    with contextlib.suppress(PlaywrightTimeoutError):  # some pages keep a connection open for good
+        page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_SECONDS * 1000)
+
+
+def save_slices(full_path, first_screen_path, folder, name):
+    with Image.open(first_screen_path) as image:
+        one_screen = image.height
+    with Image.open(full_path) as image:
+        if image.height <= max(SLICE_PX, one_screen):
+            return []
+        tops = [0]
+        while tops[-1] + SLICE_PX < image.height:
+            tops.append(tops[-1] + SLICE_PX - SLICE_OVERLAP_PX)
+        parts = []
+        for n, top in enumerate(tops, 1):
+            file = f"{name}_part_{n:0{len(str(len(tops)))}}.png"
+            image.crop((0, top, image.width, min(top + SLICE_PX, image.height))).save(folder / file)
+            parts.append({"file": file, "top": top})
+        return parts
+
+
+def hover_shots(page, args, size, folder, notes, shoot):
+    if size["phone"]:
+        notes.append("--hover skipped: phones have no hover")
+        return []
+    elements = page.locator(HOVER_PRESETS.get(args.hover, args.hover))
+    count = elements.count()
+    if not count:
+        notes.append(f"nothing matches --hover {args.hover!r}")
+    shots = []
+    for i in range(count):
+        element = elements.nth(i)
+        file = f"{size['name']}_hover_{i + 1:0{len(str(count))}}.png"
+        try:
+            element.hover(timeout=3000)
+        except PlaywrightError as exc:
+            notes.append(f"could not hover match {i + 1} of {count}: {first_line(exc)}")
+            continue
+        page.wait_for_timeout(400)
+        shoot(folder / file)
+        shots.append({"file": file, "text": element.inner_text().strip()})
+    return shots
+
+
+def inspect(browser, phone_options, url, size, args, folder):
+    """Load one page at one size. Returns everything found; a failure is recorded in "error", not raised."""
+    run = {"name": size["name"], "width": size["width"], "height": size["height"], "error": None, "notes": [],
+           "screenshots": {}}
+    if size["phone"] and args.browser == "camoufox":
+        run["notes"].append("narrow window, not phone emulation (camoufox cannot emulate phones)")
+    recorder = context = None
+    try:
+        context = browser.new_context(viewport={"width": size["width"], "height": size["height"]},
+                                      ignore_https_errors=args.insecure, **(phone_options if size["phone"] else {}))
+        page = context.new_page()
+        page.set_default_timeout(args.timeout * 1000)
+        recorder = Recorder(page)
+        capture(page, url, size, args, folder, run)
+    except PlaywrightError as exc:
+        run["error"] = first_line(exc)
+    run["requests"] = recorder.describe_requests() if recorder else []
+    for key in ("console", "page_errors", "dialogs"):
+        run[key] = getattr(recorder, key) if recorder else []
+    run["problems"] = find_problems(run)
+    if context:
+        with contextlib.suppress(PlaywrightError):  # already gone if the browser crashed
+            context.close()
+    return run
+
+
+def capture(page, url, size, args, folder, run):
+    name, shots = size["name"], run["screenshots"]
+
+    def shoot(path, **options):
+        page.screenshot(path=path, animations="disabled" if args.freeze_animations else "allow", **options)
+
+    run["load_timeout"] = False
+    response = page.goto(url, wait_until="commit")
+    try:
+        page.wait_for_load_state("load")
+    except PlaywrightTimeoutError:
+        run["load_timeout"] = True
+    page.wait_for_timeout(args.settle * 1000)
+    run["status"], run["final_url"] = response.status if response else None, page.url
+
+    if args.only != "checks":
+        shots["first_screen"] = f"{name}_first-screen.png"
+        shoot(folder / shots["first_screen"])
+    scroll_through(page, run["notes"])
+    page.wait_for_timeout(args.settle * 1000)
+    run.update(page.evaluate(PAGE_JS))
+    if args.full:
+        (folder / f"{name}_page.html").write_text(page.content(), encoding="utf-8")
+    if args.only != "checks":
+        shots["full"] = f"{name}_full.png"
+        shoot(folder / shots["full"], full_page=True)
+        shots["parts"] = []
+        if not args.no_slices:
+            shots["parts"] = save_slices(folder / shots["full"], folder / shots["first_screen"], folder, name)
+        if args.hover:
+            shots["hover"] = hover_shots(page, args, size, folder, run["notes"], shoot)
+
+
+def find_problems(run):
+    media = run.get("media", {"images": [], "videos": [], "fonts": []})
+    requests = run["requests"]
+    return {
+        "load_timeout": [{"waiting_for": [r["url"] for r in requests if r["unfinished"]]}]
+        if run.get("load_timeout") else [],
+        "page_errors": run["page_errors"],
+        "console_errors": [m for m in run["console"] if m["type"] == "error"],
+        "http_errors": [r for r in requests if r["status"] and r["status"] >= 400],
+        "failed_requests": [r for r in requests if r["failure"] and not r["failure"].startswith(ABORTED)],
+        "broken_images": [i for i in media["images"] if i["broken"]],
+        "broken_videos": [v for v in media["videos"] if v["error"]],
+        "broken_fonts": [f for f in media["fonts"] if f["status"] == "error"],
+        "sideways_scroll": [run["sideways_scroll"]] if run.get("sideways_scroll") else [],
+    }
+
+
+def first_line(error):
+    return str(error).strip().splitlines()[0]
+
+
+def short_url(url):
+    return f"(inline data: URL, {len(url)} characters; see report.json)" if url.startswith("data:") else url
+
+
+def problem_lines(run):
+    """One readable line per problem. The same failure seen two ways (a 404 is also a console error and a broken
+    image) is listed once here; report.json keeps every version."""
+    problems = run["problems"]
+    known = {r["url"] for r in problems["http_errors"] + problems["failed_requests"]}
+    for p in problems["load_timeout"]:
+        waiting = ", ".join(map(short_url, p["waiting_for"])) or "unknown"
+        yield f"did not finish loading in time; still waiting for: {waiting}"
+    for p in problems["page_errors"]:
+        yield f"page error: {p['name']}: {p['message']}"
+    for p in problems["console_errors"]:
+        if not (p["url"] in known and p["text"].startswith("Failed to load resource")):
+            place = f" ({short_url(p['url'])}:{p['line']})" if p["url"] else ""
+            yield f"console error: {p['text']}{place}"
+    for p in problems["http_errors"]:
+        yield f"HTTP {p['status']}: {p['method']} {p['url']}"
+    for p in problems["failed_requests"]:
+        yield f"request failed: {p['method']} {p['url']} ({p['failure']})"
+    for p in problems["broken_images"]:
+        if p["src"] not in known:
+            yield f"broken image: {short_url(p['src'])}"
+    for p in problems["broken_videos"]:
+        if p["src"] not in known:
+            yield f"broken video: {short_url(p['src']) or '(no source)'} ({p['error']})"
+    for p in problems["broken_fonts"]:
+        yield f"font did not load: {p['family']} {p['weight']} {p['style']}"
+    for p in problems["sideways_scroll"]:
+        yield f"page scrolls sideways by {p['overflow_px']}px; widest element: {p['element'] or 'unknown'}"
+
+
+def merge_by_size(runs, lines_for):
+    """{line: "desktop, mobile x3"}, so a problem seen at several sizes is printed once."""
+    merged = {}
+    for run in runs:
+        for line in lines_for(run):
+            counts = merged.setdefault(line, {})
+            counts[run["name"]] = counts.get(run["name"], 0) + 1
+    return {line: ", ".join(size + (f" x{n}" if n > 1 else "") for size, n in counts.items())
+            for line, counts in merged.items()}
+
+
+def print_summary(url, runs, args, folder):
+    print(f"\n{url}")
+    for run in runs:
+        if run["error"]:
+            print(f"  {run['name']}: FAILED: {run['error']}")
+            continue
+        load = run["timing_ms"]["load"]
+        aborted = sum(1 for r in run["requests"] if (r["failure"] or "").startswith(ABORTED))
+        facts = [f"HTTP {run['status']}" if run["status"] else None, f"loaded in {load / 1000:.1f}s" if load else None,
+                 f"page {run['page_width']}x{run['page_height']}", f"{len(run['requests'])} requests",
+                 f"{aborted} cancelled by the page" if aborted else None]
+        print(f"  {run['name']}: {', '.join(filter(None, facts))}")
+        if run["final_url"].rstrip("/") != url.rstrip("/"):
+            print(f"    ended up at {run['final_url']}")
+        for dialog in run["dialogs"]:
+            print(f"    dismissed a {dialog['type']} dialog: {dialog['message']}")
+    for note, sizes in merge_by_size(runs, lambda r: r["notes"]).items():
+        print(f"  note: {note} [{sizes}]")
+
+    problems = merge_by_size(runs, problem_lines)
+    if problems:
+        print(f"  {len(problems)} problem{'s' if len(problems) > 1 else ''} found"
+              + (" (listed in report.json)" if args.only == "screenshots" else ":"))
+        if args.only != "screenshots":
+            for line, sizes in problems.items():
+                print(f"    - {line} [{sizes}]")
+    elif not any(run["error"] for run in runs):
+        print("  no problems found")
+    print(f"  saved in {folder}/")
+    for file in sorted(p.name for p in folder.iterdir()):
+        print(f"    {file}")
+    return bool(problems)
+
+
+def write_details(run, folder):
+    """The extra text files for --full."""
+    def cell(value):
+        return "-" if value is None else value
+
+    network = [f"{'start ms':>8} {'1st byte':>8} {'total ms':>8} {'bytes':>9} {'status':>6}  type        request"]
+    for r in sorted(run["requests"], key=lambda r: r["start_ms"] or 0):
+        status = "FAIL" if r["failure"] else "..." if r["unfinished"] else cell(r["status"])
+        network.append(f"{cell(r['start_ms']):>8} {cell(r['first_byte_ms']):>8} {cell(r['total_ms']):>8} "
+                       f"{cell(r['bytes']):>9} {status:>6}  {r['type']:<11} {r['method']} {r['url']}"
+                       + (f"  ({r['failure']})" if r["failure"] else ""))
+    console = [f"{m['at_ms']:>7}ms {m['type']}: {m['text']}" + (f"  ({m['url']}:{m['line']})" if m["url"] else "")
+               for m in run["console"]]
+    console += [f"{e['at_ms']:>7}ms page error: {e['stack'] or e['name'] + ': ' + e['message']}"
+                for e in run["page_errors"]]
+    for kind, text in (("network", "\n".join(network)), ("console", "\n".join(console)), ("text", run.get("text", ""))):
+        (folder / f"{run['name']}_{kind}.txt").write_text(text + "\n", encoding="utf-8")
+
+
+def main():
+    args = parse_args()
+    failed = problems = False
+    total, done = len(args.urls) * len(args.sizes), 0
+    with open_browser(args) as (browser, phone_options):
+        for url in args.urls:
+            folder, runs = make_folder(args, url), []
+            for size in args.sizes:
+                done += 1
+                print(f"[{done}/{total}] {size['name']} {url}", file=sys.stderr, flush=True)
+                run = inspect(browser, phone_options, url, size, args, folder)
+                if args.full:
+                    write_details(run, folder)
+                runs.append(run)
+                failed = failed or bool(run["error"])
+            report = {"url": url, "tag": args.tag,
+                      "captured_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                      "browser": f"{args.browser} {browser.version}", "runs": runs}
+            (folder / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+            problems = print_summary(url, runs, args, folder) or problems
+            sys.stdout.flush()
+    return 2 if failed else 1 if problems and args.fail_on_problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
