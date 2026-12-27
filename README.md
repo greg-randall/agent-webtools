@@ -85,3 +85,9 @@ python3 -m pytest tests
 
 The tests open a real browser on pages served from your own machine. The Camoufox test needs Camoufox installed, and
 the WAVE test downloads WAVE the first time.
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md). You may use, change and share these tools for any noncommercial purpose,
+including personal projects, research, schools, universities, charities and government. Selling them, or using them
+for a business, needs permission from the copyright holder.
