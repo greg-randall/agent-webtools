@@ -72,7 +72,6 @@ WAVE_ID = "jbbplnpkjmmeebjpijfedlgcdilocofh"  # WAVE's entry in the Chrome Web S
 WAVE_URL = ("https://clients2.google.com/service/update2/crx?response=redirect&acceptformat=crx3"
             "&prodversion={version}&x=id%3D{id}%26uc")
 WAVE_FOLDER = Path.home() / ".cache" / "agent-webtools" / "wave"
-WAVE_TERMS = "https://wave.webaim.org/terms"
 
 # Helpers the other snippets use: __a11y.describe(element) and so on.
 HELPERS_JS = """(within) => {
@@ -308,7 +307,7 @@ def parse_args():
                       help="also submit this form empty and check its error messages. The browser is cut off from the "
                            "network first, so nothing reaches the site")
     what.add_argument("--wave", action="store_true",
-                      help=f"also run the WAVE extension (downloaded on first use; terms: {WAVE_TERMS})")
+                      help="also run the WAVE extension (downloaded on first use)")
     what.add_argument("--click", action="append", default=[], metavar="SELECTOR",
                       help="click this after loading, e.g. 'text=Accept cookies' to clear a banner; repeatable")
     what.add_argument("--hide", action="append", default=[], metavar="SELECTOR", help="leave this out; repeatable")
@@ -817,8 +816,7 @@ def get_wave(browser_version):
     """Folder with the unpacked extension, downloading it from the Chrome Web Store if it is not there yet."""
     manifest = WAVE_FOLDER / "manifest.json"
     if not manifest.is_file():
-        print(f"downloading the WAVE extension from the Chrome Web Store to {WAVE_FOLDER}\n"
-              f"using it means agreeing to WAVE's terms: {WAVE_TERMS}", file=sys.stderr, flush=True)
+        print(f"downloading the WAVE extension from the Chrome Web Store to {WAVE_FOLDER}", file=sys.stderr, flush=True)
         with urllib.request.urlopen(WAVE_URL.format(version=browser_version, id=WAVE_ID), timeout=60) as response:
             package = response.read()
         if package[:4] != b"Cr24":
