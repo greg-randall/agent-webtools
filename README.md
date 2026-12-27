@@ -71,8 +71,7 @@ http://localhost:8000/
 `compare-pages` and `check-accessibility` use `inspect-page` to load pages, so install it with them.
 
 `--wave` downloads the WAVE extension from the Chrome Web Store to `~/.cache/agent-webtools/wave` the first time. WAVE
-belongs to WebAIM and is not part of this repo; [its terms](https://wave.webaim.org/terms) limit automated use. Delete
-that folder to get a newer version.
+belongs to WebAIM and is not part of this repo.
 
 Captures can contain private page content. `captures/` is ignored by git in this repo; do the same in yours.
 
