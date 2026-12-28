@@ -11,7 +11,7 @@ Web development tools for coding agents, and for people. Each tool is an ordinar
 
 ## Install
 
-Needs Python 3.10 or newer.
+Needs Python 3.11 or newer.
 
 ```
 python3 -m pip install -r requirements.txt
