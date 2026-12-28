@@ -71,7 +71,7 @@ def parse_args():
     capture.add_argument("--click", action="append", default=[], metavar="SELECTOR")
     capture.add_argument("--hide", action="append", default=[], metavar="SELECTOR",
                          help="blank out parts that differ every time, e.g. a countdown")
-    capture.add_argument("--browser", choices=["chromium", "chrome", "camoufox"], default="chromium")
+    capture.add_argument("--browser", choices=["chromium", "chrome", "camoucat"], default="chromium")
     capture.add_argument("--settle", type=float, default=1.0, metavar="SEC")
     capture.add_argument("--timeout", type=float, default=60.0, metavar="SEC")
     capture.add_argument("--insecure", action="store_true")

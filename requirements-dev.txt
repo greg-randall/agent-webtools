@@ -1,4 +1,4 @@
 -r requirements.txt
-camoufox
+camoucat
 pytest
 ruff

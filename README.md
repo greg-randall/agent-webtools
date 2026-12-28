@@ -18,7 +18,7 @@ python3 -m pip install -r requirements.txt
 python3 -m playwright install chromium
 ```
 
-`--browser camoufox` also needs `python3 -m pip install camoufox` and `python3 -m camoufox fetch`.
+`--browser camoucat` also needs `python3 -m pip install camoucat` and `camoucat fetch`.
 
 To let an agent use a tool, link or copy its folder from `skills/` into the agent's skills folder.
 
@@ -82,7 +82,7 @@ python3 -m pip install -r requirements-dev.txt
 python3 -m pytest tests
 ```
 
-The tests open a real browser on pages served from your own machine. The Camoufox test needs Camoufox installed, and
+The tests open a real browser on pages served from your own machine. The Camoucat test needs Camoucat installed, and
 the WAVE test downloads WAVE the first time.
 
 ## License

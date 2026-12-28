@@ -227,9 +227,9 @@ def parse_args():
                       help="plain window of any size, repeatable")
 
     browser = parser.add_argument_group("browser")
-    browser.add_argument("--browser", choices=["chromium", "chrome", "camoufox"], default="chromium",
+    browser.add_argument("--browser", choices=["chromium", "chrome", "camoucat"], default="chromium",
                          help="chromium: Playwright's own (default). chrome: installed Google Chrome. "
-                              "camoufox: Firefox-based, for sites that block the others; no phone emulation")
+                              "camoucat: Firefox-based, for sites that block the others; no phone emulation")
     browser.add_argument("--headed", action="store_true", help="show the browser window")
     browser.add_argument("--settle", type=float, default=1.0, metavar="SEC",
                          help="extra wait for late changes (default: 1)")
@@ -295,9 +295,9 @@ def make_folder(args, url):
 @contextlib.contextmanager
 def open_browser(args):
     """Yields (browser, options that turn a context into a phone)."""
-    if args.browser == "camoufox":
-        from camoufox.sync_api import Camoufox  # only needed for this option
-        with Camoufox(headless=not args.headed) as browser:
+    if args.browser == "camoucat":
+        from camoucat.sync_api import Camoucat  # only needed for this option
+        with Camoucat(headless=not args.headed) as browser:
             yield browser, {"device_scale_factor": PHONE_SCALE}
         return
     with sync_playwright() as p:
@@ -417,8 +417,8 @@ def inspect(browser, phone_options, url, size, args, folder):
     """Load one page at one size. Returns everything found; a failure is recorded in "error", not raised."""
     run = {"name": size["name"], "width": size["width"], "height": size["height"], "error": None, "notes": [],
            "screenshots": {}}
-    if size["phone"] and args.browser == "camoufox":
-        run["notes"].append("narrow window, not phone emulation (camoufox cannot emulate phones)")
+    if size["phone"] and args.browser == "camoucat":
+        run["notes"].append("narrow window, not phone emulation (camoucat cannot emulate phones)")
     recorder = context = None
     try:
         context = browser.new_context(viewport={"width": size["width"], "height": size["height"]},

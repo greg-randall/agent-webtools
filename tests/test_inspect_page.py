@@ -352,7 +352,7 @@ def test_videos_and_fonts_that_cannot_be_used_are_reported(site, tmp_path):
     assert "font did not load: BadFont" in r.stdout
 
 
-@pytest.mark.parametrize("browser", ["chromium", "camoufox"])
+@pytest.mark.parametrize("browser", ["chromium", "camoucat"])
 def test_svg_without_a_size_and_cancelled_request_are_not_problems(site, tmp_path, browser):
     r = inspect(tmp_path / "out", f"{site}/healthy", "--desktop", "--only", "checks", "--browser", browser)
     assert r.run("desktop")["media"]["images"][0]["loaded"]
@@ -387,7 +387,7 @@ def test_endless_page_is_cut_off_and_says_so(site, tmp_path):
         assert Image.open(r.folders[0] / f"{name}_full.png").height == 50000 * scale
 
 
-@pytest.mark.parametrize("browser", ["chromium", "camoufox"])
+@pytest.mark.parametrize("browser", ["chromium", "camoucat"])
 def test_elements_file_and_hide(site, tmp_path, browser):
     r = inspect(tmp_path / "out", f"{site}/elements", "--browser", browser, "--hide", "#clock", "--hide", ".nope")
     assert "nothing matches --hide '.nope' [desktop, mobile]" in r.stdout
@@ -406,8 +406,8 @@ def test_elements_file_and_hide(site, tmp_path, browser):
         assert not [e for e in elements if e["id"] == "clock" or e["text"] == "Hidden"]
 
 
-def test_camoufox(site, tmp_path):
-    r = inspect(tmp_path / "out", f"{site}/broken", "--browser", "camoufox")
+def test_camoucat(site, tmp_path):
+    r = inspect(tmp_path / "out", f"{site}/broken", "--browser", "camoucat")
     assert r.code == 0, r.stdout + r.stderr
     assert {"desktop_full.png", "mobile_full.png"} <= r.files()
     assert Image.open(r.folders[0] / "mobile_first-screen.png").width == 390 * 2

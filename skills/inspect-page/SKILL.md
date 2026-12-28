@@ -28,7 +28,7 @@ Output goes to a new folder under `captures/` in the current directory (change i
 | Menu or button hover states | `--hover "nav a"` (desktop; `--hover wp-nav` for WordPress block menus) |
 | Slow page, or why something did not load | `--full`, then read `<size>_network.txt` and `<size>_console.txt` |
 | Many pages | `--urls-file pages.txt` |
-| Chromium is blocked or hangs | `--browser camoufox` (mobile becomes a narrow window, not a phone) |
+| Chromium is blocked or hangs | `--browser camoucat` (mobile becomes a narrow window, not a phone) |
 
 `--help` lists the rest.
 
