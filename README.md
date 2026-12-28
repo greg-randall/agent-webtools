@@ -18,7 +18,9 @@ python3 -m pip install -r requirements.txt
 python3 -m playwright install chromium
 ```
 
-`--browser camoucat` also needs `python3 -m pip install camoucat` and `camoucat fetch`.
+Optional: `inspect-page` and `compare-pages` can use Camoucat, a Firefox-based browser, with `--browser camoucat`,
+for sites that block Chromium or keep it waiting. To add it: `python3 -m pip install camoucat`, then
+`camoucat fetch` (downloads about 1.3 GB).
 
 To let an agent use a tool, link or copy its folder from `skills/` into the agent's skills folder.
 
